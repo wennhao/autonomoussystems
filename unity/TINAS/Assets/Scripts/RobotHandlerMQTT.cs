@@ -157,21 +157,25 @@ namespace M2MqttUnity.Examples
 
         private void CameraLog(Logtype logtype, string message)
         {
-            string outMessage = $"CameraLog: {message}";
+            if (UIControl.cameraLog)
+            {
+                string outMessage = $"CameraLog: {message}";
 
-            switch (logtype) {
-                case Logtype.Info:
-                    Debug.Log(outMessage);
-                    break;
-                case Logtype.Warning:
-                    Debug.LogWarning(outMessage);
-                    break;
-                case Logtype.Error:
-                    Debug.LogError(outMessage);
-                    break;
-                default:
-                    Debug.Log(outMessage);
-                    break;
+                switch (logtype)
+                {
+                    case Logtype.Info:
+                        Debug.Log(outMessage);
+                        break;
+                    case Logtype.Warning:
+                        Debug.LogWarning(outMessage);
+                        break;
+                    case Logtype.Error:
+                        Debug.LogError(outMessage);
+                        break;
+                    default:
+                        Debug.Log(outMessage);
+                        break;
+                }
             }
         }
     }

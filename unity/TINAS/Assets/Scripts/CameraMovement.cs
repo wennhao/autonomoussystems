@@ -43,7 +43,7 @@ public class CameraMovement : MonoBehaviour
         }
 
         // Click to lock cursor
-        if (Mouse.current.leftButton.wasPressedThisFrame)
+        if (Mouse.current.leftButton.wasPressedThisFrame && !UIControl.overUI)
         {
             LockCursor();
         }
