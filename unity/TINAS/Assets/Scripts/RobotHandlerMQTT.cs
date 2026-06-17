@@ -21,7 +21,7 @@ namespace M2MqttUnity.Examples
         private const string cameraTopic = "swarm/simulated/frames";
 
         private int messageID = 0;
-        private const int mqttMsgPerSecond = 30;
+        private const int mqttMsgDelaySeconds = 5;
         private float lastMsgSentTime = 0;
 
         [SerializeField]
@@ -85,6 +85,7 @@ namespace M2MqttUnity.Examples
             CameraLog(Logtype.Info, $"Camera received message {message} on topic {topic}, but the camera does not handle messages");
         }
 
+        //int seq = 0;
         protected override void Update()
         {
             base.Update(); // call ProcessMqttEvents()
@@ -93,10 +94,17 @@ namespace M2MqttUnity.Examples
 
             if (connected)
             {
-                if (timeNow - lastMsgSentTime > 1 / mqttMsgPerSecond)
+                if (timeNow - lastMsgSentTime > mqttMsgDelaySeconds)
                 {
                     lastMsgSentTime = timeNow;
                     SendRobotInfo();
+
+                    // TEST ==========
+                    // Robot r = robotHandler.robots[UnityEngine.Random.Range(0, robotHandler.robots.Count)];
+                    // seq++;
+                    // string newMsg = $"{{\"timestamp\":{timeNow},\"robot_id\":{r.id},\"command\":\"move\",\"turn\":{(UnityEngine.Random.Range(0, 4) - 1) * 1.57079632679},\"distance\":{UnityEngine.Random.Range(5f, 30f)},\"sequence\":{seq}}}";
+                    // client.Publish($"swarm/robots/{r.id}/commands", System.Text.Encoding.UTF8.GetBytes(newMsg), MqttMsgBase.QOS_LEVEL_EXACTLY_ONCE, false);
+                    // ===============
                 }
             }
 
@@ -126,7 +134,7 @@ namespace M2MqttUnity.Examples
 
             return topicLevels.Length == filterLevels.Length;
         }
-
+        
         private void SendRobotInfo()
         {
             string robotInfo = "";

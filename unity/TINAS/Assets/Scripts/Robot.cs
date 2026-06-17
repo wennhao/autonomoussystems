@@ -5,11 +5,18 @@ using UnityEngine;
 public class Robot : MonoBehaviour
 {
     public int id;
-    private int sequence = 0;
-    private string command;
-    private Waypoint waypoint;
     private double lastCommandTimestamp = -1;
-    private RobotMessage lastMessage;
+    private RobotMessage lastMessage = new RobotMessage();
+
+    private float turn = 0;
+    private float distance = 0;
+    private bool halt = true;
+
+    private const float turnSpeed = Mathf.PI / 4; // per second
+    private const float turnThreshold = 0.01f;
+
+    private const float driveSpeed = 5f; // per second
+    private const float distanceThreshold = 0.1f;
 
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
@@ -20,7 +27,16 @@ public class Robot : MonoBehaviour
     // Update is called once per frame
     void Update()
     {
-        
+        if (lastMessage != null && !halt)
+        {
+            if (turn > turnThreshold)
+            {
+                Turn();
+            } else if (distance > distanceThreshold)
+            {
+                Move();
+            }
+        }
     }
 
     public void Delete()
@@ -44,17 +60,15 @@ public class Robot : MonoBehaviour
 
             lastCommandTimestamp = decodedMessage.timestamp;
 
-            if (decodedMessage.sequence <= sequence)
+            if (decodedMessage.sequence <= lastMessage.sequence)
             {
                 Debug.LogWarning("Outdated sequence number for message " + message);
                 return;
             }
 
-            command = decodedMessage.command;
-            waypoint = decodedMessage.waypoint;
-            Command(command);
-
             lastMessage = decodedMessage;
+
+            Command(decodedMessage.command);
         }
         catch (Exception e)
         {
@@ -65,19 +79,50 @@ public class Robot : MonoBehaviour
     private void Command(string command)
     {
         switch (command) {
-            case "goto":
-                if (waypoint == null)
-                {
-                    Debug.LogWarning("Waypoint is null");
-                    return;
-                }
-
-                Debug.Log("Going to (" + waypoint.x + ", " + waypoint.y + ")");
+            case "move":
+                Debug.Log($"[{id}] Turning {lastMessage.turn} radians and moving {lastMessage.distance} distance");
+                halt = false;
+                // if (lastMessage.turn == null || lastMessage.distance == null)
+                // {
+                //     Debug.LogError("Move command does not have proper turn and/or distance values");
+                //     return;
+                // }
+                turn = lastMessage.turn;
+                distance = lastMessage.distance;
+                break;
+            case "halt":
+                Debug.Log($"[{id}] Halting.");
+                halt = true;
+                turn = 0;
+                distance = 0;
                 break;
             default:
                 Debug.LogWarning("Command " + command + " not recognised");
                 break;
         }
+    }
+
+    private void Turn()
+    {
+        float maxStep = turnSpeed * Time.deltaTime;
+        float step = Mathf.Clamp(turn, -maxStep, maxStep);
+
+        transform.Rotate(0f, step * Mathf.Rad2Deg, 0f);
+        turn -= step;
+
+        if (turn <= turnThreshold) turn = 0;
+    }
+
+    private void Move()
+    {
+        
+        float maxStep = driveSpeed * Time.deltaTime;
+        float step = Mathf.Clamp(distance, -maxStep, maxStep);
+
+        transform.Translate(0f, 0f, step);
+        distance -= step;
+
+        if (distance <= distanceThreshold) distance = 0;
     }
 }
 
@@ -86,14 +131,8 @@ public class RobotMessage
 {
     public double timestamp = -1;
     public int robot_id = -1;
-    public string command;
-    public Waypoint waypoint;
-    public int sequence;
-}
-
-[System.Serializable]
-public class Waypoint
-{
-    public float x;
-    public float y;
+    public string command = "halt";
+    public float turn = 0;
+    public float distance = 0;
+    public int sequence = -1;
 }
