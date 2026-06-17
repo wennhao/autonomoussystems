@@ -2,3 +2,4 @@ paho-mqtt
 scipy
 opencv-contrib-python>=4.8.0
 numpy
+websockets>=11.0

@@ -7,3 +7,4 @@ __pycache__/
 .venv-gui/
 .DS_Store
 logs/
+*.pem
