@@ -50,8 +50,8 @@ namespace M2MqttUnity.Examples
     /// </summary>
     public class RobotMQTT : M2MqttUnityClient
     {
-        private const string setBrokerAddress = "broker.emqx.io";
-        private const int setBrokerPort = 1883;
+        private const string setBrokerAddress = MainInfo.brokerAddress;
+        private const int setBrokerPort = MainInfo.brokerPort;
         public bool connected = false;
 
         private const string baseTopic = "swarm/robots/+/commands";

@@ -9,6 +9,7 @@ public class Robot : MonoBehaviour
     private string command;
     private Waypoint waypoint;
     private double lastCommandTimestamp = -1;
+    private RobotMessage lastMessage;
 
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
@@ -52,6 +53,8 @@ public class Robot : MonoBehaviour
             command = decodedMessage.command;
             waypoint = decodedMessage.waypoint;
             Command(command);
+
+            lastMessage = decodedMessage;
         }
         catch (Exception e)
         {

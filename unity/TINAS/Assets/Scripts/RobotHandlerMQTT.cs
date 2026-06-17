@@ -13,8 +13,8 @@ namespace M2MqttUnity.Examples
 {
     public class RobotHandlerMQTT : M2MqttUnityClient
     {
-        private const string setBrokerAddress = "broker.emqx.io";
-        private const int setBrokerPort = 1883;
+        private const string setBrokerAddress = MainInfo.brokerAddress;
+        private const int setBrokerPort = MainInfo.brokerPort;
 
         public bool connected = false;
 
