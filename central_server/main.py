@@ -1,24 +1,33 @@
+import argparse
 import time
 
 from assignment import assign_hungarian
 from camera_input import handle_camera_frame
-from patterns import make_line_pattern
-from state_store import StateStore
+from collision_arbiter import arbitrate
+from mqtt_receiver import encode_move
 from path_planner import plan_straight_paths
+from pattern_manager import PatternManager
+from state_store import StateStore
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Offline harness: run the pipeline on hardcoded fake frames.")
+    parser.add_argument("--pattern", default="line",
+                        choices=PatternManager.KINDS, help="formation pattern")
+    parser.add_argument("--center", nargs=2, type=float, default=(0.5, 0.5),
+                        metavar=("X", "Y"), help="pattern centre in metres")
+    parser.add_argument("--param", type=float, default=0.2,
+                        help="pattern size: spacing/radius/side")
+    return parser.parse_args()
 
 
 if __name__ == "__main__":
+    args = parse_args()
+    patterns = PatternManager(kind=args.pattern, center=tuple(args.center), param=args.param)
+
     store = StateStore()
     now = time.time()
-
-    fake_frame_1 = {
-        "timestamp": now,
-        "frame_id": 1,
-        "robots": [
-            {"robot_id": 1, "x": 0.10, "y": 0.20, "theta": 0.00, "confidence": 0.95},
-            {"robot_id": 2, "x": 0.50, "y": 0.25, "theta": 1.57, "confidence": 0.92},
-        ],
-    }
 
     fake_frame_2 = {
         "timestamp": now + 0.10,
@@ -30,23 +39,21 @@ if __name__ == "__main__":
         ],
     }
 
-    fake_frame_3 = {
-        "timestamp": now + 0.20,
-        "frame_id": 3,
-        "robots": [
-            {"robot_id": 1, "x": 0.20, "y": 0.24, "theta": 0.10, "confidence": 0.94},
-            {"robot_id": 3, "x": 0.76, "y": 0.42, "theta": 3.10, "confidence": 0.91},
-        ],
-    }
-
     handle_camera_frame(store, fake_frame_2)
 
     active_robots = store.all_active(now + 0.10)
-    slots = make_line_pattern(0.5, 0.5, 0.2, len(active_robots))
+    slots = patterns.slots(len(active_robots))
     assignments = assign_hungarian(active_robots, slots)
+    paths = plan_straight_paths(active_robots, slots, assignments)
+    approved = arbitrate(active_robots, paths)
 
-    print("active robots:", active_robots)
+    print("pattern:", patterns.kind, "centre:", patterns.center, "param:", patterns.param)
+    print("active robots:", [r.robot_id for r in active_robots])
     print("slots:", slots)
     print("assignments:", assignments)
-    paths = plan_straight_paths(active_robots, slots, assignments)
-    print("paths:", paths)
+    print("deferred by collision arbiter:", [r for r in paths if r not in approved])
+
+    poses = {r.robot_id: r.pose for r in active_robots}
+    for robot_id, waypoints in approved.items():
+        turn, distance = encode_move(poses[robot_id], waypoints[0])
+        print(f"robot {robot_id} -> move turn={turn:.4f} distance={distance:.4f}")

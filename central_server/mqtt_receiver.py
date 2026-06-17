@@ -1,35 +1,107 @@
 import argparse
+import asyncio
 import json
+import math
 import time
 
 import paho.mqtt.client as mqtt
 
 from assignment import assign_hungarian
 from camera_input import handle_camera_frame
+from collision_arbiter import arbitrate
+from event_logger import EventLogger
+from operator_cli import OperatorCli
 from path_planner import plan_straight_paths
-from patterns import make_line_pattern
+from pattern_manager import PatternManager
 from state_store import StateStore
+from trigger_evaluator import TriggerEvaluator
 
 
 CAMERA_TOPIC = "swarm/camera/frames"
 ROBOT_COMMAND_TOPIC = "swarm/robots/{robot_id}/commands"
+SLOT_TOLERANCE = 0.05  # metres; a robot within this of its slot is "arrived"
+
+
+def encode_move(pose, waypoint):
+    """Convert a world-frame waypoint + the robot's current pose into a
+    body-relative (turn, distance) move (design overview §3.7).
+
+    turn is the heading change to face the waypoint, wrapped to (-pi, pi];
+    distance is the straight-line travel after the turn, in metres.
+    """
+    target_x, target_y = waypoint
+    dx = target_x - pose.x
+    dy = target_y - pose.y
+    distance = math.hypot(dx, dy)
+    heading_error = math.atan2(dy, dx) - pose.theta
+    # Wrap to (-pi, pi] so the robot always turns the short way.
+    turn = math.atan2(math.sin(heading_error), math.cos(heading_error))
+    return turn, distance
 
 
 class MqttCentralServer:
-    def __init__(self, broker_host: str, broker_port: int):
+    def __init__(self, broker_host, broker_port, patterns=None,
+                 log_path="logs/central_server.jsonl", enable_cli=True):
         self.broker_host = broker_host
         self.broker_port = broker_port
+
         self.store = StateStore()
-        self.sequences: dict[int, int] = {}
+        self.patterns = patterns or PatternManager()
+        self.triggers = TriggerEvaluator()
+        self.logger = EventLogger(log_path)
+        self.sequences = {}
+        self.last_assignments = {}
+
+        self.publishing = True
+        self.stopping = False
+        self.enable_cli = enable_cli
+
+        self.loop = None
+        self._frame_queue = None
+        self._cycle_lock = None
+        self._shutdown_event = None
 
         self.client = self._create_client()
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
 
-    def run(self) -> None:
+    # ── lifecycle ─────────────────────────────────────────────────────────────
+
+    async def run(self):
+        self.loop = asyncio.get_running_loop()
+        self._frame_queue = asyncio.Queue()
+        self._cycle_lock = asyncio.Lock()
+        self._shutdown_event = asyncio.Event()
+
         print(f"Connecting to MQTT broker at {self.broker_host}:{self.broker_port}")
         self.client.connect(self.broker_host, self.broker_port)
-        self.client.loop_forever()
+        self.client.loop_start()  # paho network I/O on its own thread
+
+        tasks = [
+            asyncio.create_task(self._consume_frames()),
+            asyncio.create_task(self._fallback_loop()),
+        ]
+        if self.enable_cli:
+            tasks.append(asyncio.create_task(OperatorCli(self).run()))
+
+        await self._shutdown_event.wait()
+
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+        self.client.loop_stop()
+        self.client.disconnect()
+        self.logger.close()
+        print("Server stopped.")
+
+    def request_shutdown(self):
+        """Safe to call from any thread (CLI executor, signal handler)."""
+        self.stopping = True
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._shutdown_event.set)
+
+    # ── MQTT callbacks (run on paho's network thread) ──────────────────────────
 
     def on_connect(self, client, userdata, flags, reason_code=None, properties=None):
         print(f"Connected to broker, subscribing to {CAMERA_TOPIC}")
@@ -38,51 +110,141 @@ class MqttCentralServer:
     def on_message(self, client, userdata, message):
         if message.topic != CAMERA_TOPIC:
             return
-
         try:
             frame = json.loads(message.payload.decode("utf-8"))
-            paths = self.process_camera_frame(frame)
-            self.publish_paths(paths)
-        except (KeyError, TypeError, json.JSONDecodeError) as error:
+        except json.JSONDecodeError as error:
             print(f"Invalid camera frame ignored: {error}")
+            return
+        if self.loop is not None:
+            # Hand the frame to the asyncio loop; on_message must not block.
+            self.loop.call_soon_threadsafe(self._frame_queue.put_nowait, frame)
 
-    def process_camera_frame(self, frame: dict) -> dict[int, list[tuple[float, float]]]:
-        handle_camera_frame(self.store, frame)
+    # ── async workers ──────────────────────────────────────────────────────────
 
-        now = time.time()
-        active_robots = self.store.all_active(now)
-        slots = make_line_pattern(0.5, 0.5, 0.2, len(active_robots))
-        assignments = assign_hungarian(active_robots, slots)
-        paths = plan_straight_paths(active_robots, slots, assignments)
+    async def _consume_frames(self):
+        while not self.stopping:
+            frame = await self._frame_queue.get()
+            await self._handle_frame(frame)
 
-        print(f"Processed frame {frame.get('frame_id')}: {len(active_robots)} active robots")
-        return paths
+    async def _fallback_loop(self):
+        # Drives the 1 Hz fallback trigger and drift correction even if the
+        # camera stream pauses between frames.
+        while not self.stopping:
+            await asyncio.sleep(self.triggers.fallback_interval)
+            await self._maybe_run_cycle()
 
-    def publish_paths(self, paths: dict[int, list[tuple[float, float]]]) -> None:
-        for robot_id, waypoints in paths.items():
-            if not waypoints:
-                continue
+    async def _handle_frame(self, frame):
+        async with self._cycle_lock:
+            try:
+                handle_camera_frame(self.store, frame)
+            except (KeyError, TypeError) as error:
+                print(f"Invalid camera frame ignored: {error}")
+                self.logger.log_error(f"bad frame: {error}")
+                return
+        await self._maybe_run_cycle()
 
-            waypoint_x, waypoint_y = waypoints[0]
-            command = {
-                "timestamp": time.time(),
-                "robot_id": robot_id,
-                "command": "goto",
-                "waypoint": {
-                    "x": waypoint_x,
-                    "y": waypoint_y,
-                },
-                "sequence": self._next_sequence(robot_id),
-            }
+    async def _maybe_run_cycle(self):
+        async with self._cycle_lock:
+            now = time.time()
+            active = self.store.all_active(now)
+            reasons = self.triggers.evaluate(active, self.patterns.version, now)
+            if not reasons:
+                return
+            self._run_cycle(active, reasons, now)
+            self.triggers.mark_cycle(active, self.patterns.version, now)
 
-            topic = ROBOT_COMMAND_TOPIC.format(robot_id=robot_id)
-            self.client.publish(topic, json.dumps(command))
-            print(f"Published command for robot {robot_id} to {topic}")
+    # ── planning cycle ─────────────────────────────────────────────────────────
 
-    def _next_sequence(self, robot_id: int) -> int:
+    def _run_cycle(self, active, reasons, now):
+        if not active:
+            self.last_assignments = {}
+            self.logger.log_cycle(now=now, reasons=reasons, robots=active,
+                                  assignments={}, commanded=[], deferred=[])
+            return
+
+        slots = self.patterns.slots(len(active))
+        assignments = assign_hungarian(active, slots)
+        paths = plan_straight_paths(active, slots, assignments)
+        approved = arbitrate(active, paths)
+        deferred = [rid for rid in paths if rid not in approved]
+
+        self.last_assignments = assignments
+        poses = {robot.robot_id: robot.pose for robot in active}
+
+        commanded = []
+        if self.publishing:
+            for robot_id, waypoints in approved.items():
+                if not waypoints:
+                    continue
+                pose = poses.get(robot_id)
+                if pose is None:
+                    continue
+                turn, distance = encode_move(pose, waypoints[0])
+                if distance <= SLOT_TOLERANCE:
+                    continue  # arrived; stop issuing moves to this robot
+                self._publish_move(robot_id, turn, distance)
+                commanded.append(robot_id)
+
+        print(f"Cycle [{', '.join(reasons)}]: {len(active)} active, "
+              f"commanded {commanded}, deferred {deferred}")
+        self.logger.log_cycle(now=now, reasons=reasons, robots=active,
+                              assignments=assignments, commanded=commanded,
+                              deferred=deferred)
+
+    # ── publishing ─────────────────────────────────────────────────────────────
+
+    def _publish_move(self, robot_id, turn, distance):
+        command = {
+            "timestamp": time.time(),
+            "robot_id": robot_id,
+            "command": "move",
+            "turn": turn,
+            "distance": distance,
+            "sequence": self._next_sequence(robot_id),
+        }
+        self._publish(robot_id, command)
+
+    def _publish_halt(self, robot_id):
+        command = {
+            "timestamp": time.time(),
+            "robot_id": robot_id,
+            "command": "halt",
+            "sequence": self._next_sequence(robot_id),
+        }
+        self._publish(robot_id, command)
+
+    def _publish(self, robot_id, command):
+        topic = ROBOT_COMMAND_TOPIC.format(robot_id=robot_id)
+        self.client.publish(topic, json.dumps(command))
+
+    def halt_all(self):
+        """Broadcast a halt to every currently active robot. Returns the count."""
+        active = self.store.all_active(time.time())
+        for robot in active:
+            self._publish_halt(robot.robot_id)
+        return len(active)
+
+    def _next_sequence(self, robot_id):
         sequence = self.sequences.get(robot_id, 0) + 1
         self.sequences[robot_id] = sequence
         return sequence
+
+    # ── operator status ────────────────────────────────────────────────────────
+
+    def print_status(self):
+        now = time.time()
+        active = self.store.all_active(now)
+        print(f"pattern: {self.patterns.kind} param={self.patterns.param} "
+              f"centre={self.patterns.center} | publishing: {self.publishing}")
+        if not active:
+            print("no active robots")
+            return
+        print(f"{'robot':<6}{'slot':<6}{'x':<8}{'y':<8}{'theta':<8}{'lost':<6}")
+        for robot in active:
+            slot = self.last_assignments.get(robot.robot_id, "-")
+            print(f"{robot.robot_id:<6}{str(slot):<6}"
+                  f"{robot.pose.x:<8.2f}{robot.pose.y:<8.2f}"
+                  f"{robot.pose.theta:<8.2f}{str(robot.lost):<6}")
 
     @staticmethod
     def _create_client():
@@ -95,10 +257,33 @@ def parse_args():
     parser = argparse.ArgumentParser(description="MQTT entrypoint for the central server.")
     parser.add_argument("--host", default="localhost", help="MQTT broker host")
     parser.add_argument("--port", default=1883, type=int, help="MQTT broker port")
+    parser.add_argument("--pattern", default="line",
+                        choices=PatternManager.KINDS, help="initial formation pattern")
+    parser.add_argument("--center", nargs=2, type=float, default=(0.5, 0.5),
+                        metavar=("X", "Y"), help="pattern centre in metres")
+    parser.add_argument("--param", type=float, default=0.2,
+                        help="pattern size: spacing (line) / radius (circle) / side (triangle)")
+    parser.add_argument("--log-path", default="logs/central_server.jsonl",
+                        help="JSON-lines log output path")
+    parser.add_argument("--no-cli", action="store_true",
+                        help="run headless, without the operator console")
     return parser.parse_args()
 
 
-if __name__ == "__main__":
+def main():
     args = parse_args()
-    server = MqttCentralServer(args.host, args.port)
-    server.run()
+    patterns = PatternManager(kind=args.pattern, center=tuple(args.center), param=args.param)
+    server = MqttCentralServer(
+        args.host, args.port,
+        patterns=patterns,
+        log_path=args.log_path,
+        enable_cli=not args.no_cli,
+    )
+    try:
+        asyncio.run(server.run())
+    except KeyboardInterrupt:
+        print("\nInterrupted.")
+
+
+if __name__ == "__main__":
+    main()

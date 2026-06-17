@@ -34,7 +34,7 @@ A central server orchestrates a swarm of robots into formations. It reads robot 
 ```bash
 cd central_server
 pip install -r requirements.txt
-python3 mqtt_server.py --host localhost --port 1883
+python3 mqtt_receiver.py --host localhost --port 1883
 ```
 
 Requires a running MQTT broker (`mosquitto -v` for local testing).

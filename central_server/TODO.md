@@ -10,7 +10,13 @@ Status key: `[ ]` not started · `[~]` in progress · `[x]` done
 - [x] Camera input handler — parse JSON frame, write poses to state store, swallow malformed messages
 - [x] Assignment solver — Hungarian via `scipy.optimize.linear_sum_assignment`, Euclidean cost matrix
 - [x] Path planner (baseline) — single straight-line waypoint per robot
-- [x] Command publisher — emit `goto` over MQTT with per-robot monotonic `sequence`
+- [x] Command publisher — emit command over MQTT with per-robot monotonic `sequence`
+- [ ] **Relative-move encoder** — convert to the new wire contract (see `docs/mqtt_protocol.md`)
+  - Code still emits the old absolute `goto {x, y}`; design is now relative `move {turn, distance}`
+  - At publish time, combine the next waypoint with the robot's current pose: `turn = wrap(atan2(target_y - y, target_x - x) - theta)`, `distance = hypot(target_y - y, target_x - x)`
+  - Emit `{"command": "move", "turn", "distance", "sequence", ...}`; keep `halt`
+  - Robot-side obligation (other teams): two calibrated open-loop primitives — rotate-in-place by an angle, drive forward by a distance. No position estimate, no compass; camera `theta` is the only heading source. Server corrects drift on the next frame.
+  - Re-issue a corrective move while the camera shows the robot outside slot tolerance (~5 cm); optional final pure-rotation (`distance` 0) to trim heading
 - [ ] **Trigger evaluator** — only replan/publish when a real trigger fires, not every frame
   - Triggers: robot reached waypoint (within ~5 cm), robot lost, robot recovered, operator pattern change, 1 Hz fallback
   - Currently: `publish_paths` fires unconditionally on every camera frame
@@ -67,8 +73,9 @@ Status key: `[ ]` not started · `[~]` in progress · `[x]` done
 
 ## Integration / testing
 
-- [ ] Confirm coordinate system with camera and robot teams (origin, axis orientation, units)
-- [ ] Confirm `max_speed` value to use in `goto` commands (needed for collision timing math)
+- [ ] Confirm coordinate system with camera and robot teams (origin, axis orientation, units) — **including turn sign**: `theta` and command `turn` must both increase counter-clockwise, or robots turn the wrong way every move. Bench-test this first.
+- [ ] Confirm robot move-primitive calibration with robot teams (rotate-by-angle, drive-by-distance accuracy) — sets how much per-move drift the server corrects
+- [ ] Confirm robot speed cap (needed for collision timing math and to keep moves correctable within the camera frame rate)
 - [ ] Confirm ArUco ID allocation — who assigns IDs, how server distinguishes physical from simulated
 - [ ] End-to-end test with real MQTT broker, fake camera frames, and mosquitto_sub to verify output
 - [ ] End-to-end test with actual camera + at least one physical robot

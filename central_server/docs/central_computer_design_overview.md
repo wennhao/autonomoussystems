@@ -10,7 +10,7 @@
 
 ## 1. Locked decisions (from research document)
 
-- **Control model:** Waypoint mode. The server tells each robot where to go (an absolute target position in arena coordinates). Robots traverse to that point themselves.
+- **Control model:** Relative-move mode. The robots do not know where they are and have no compass — the overhead camera (ArUco) is the only thing that knows each robot's pose, *including heading*. The server therefore does all the geometry and hands each robot a body-relative `(turn, distance)`: rotate in place by `turn`, then drive `distance`. The robot executes this open-loop on calibrated actuators; the camera sees the result next frame and the server corrects. (This supersedes the research document's "waypoint mode (absolute x,y target)" decision: a robot cannot drive to an absolute coordinate it cannot locate itself against. See §6 for the consequence on message rate.)
 - **Architecture:** Centralised. The server is the single source of all planning and decision logic.
 - **Goal assignment:** Hungarian algorithm.
 - **Path planning:** Straight-line baseline; pluggable for future obstacle support.
@@ -24,7 +24,7 @@ The remaining open dependencies on other subsystems (transport choice, coordinat
 
 ## 2. What the server is, in one paragraph
 
-The central computer is a single Python process running on a laptop or desktop. It receives a stream of robot positions from the overhead-camera subsystem, holds a target pattern (a set of slot coordinates such as the three corners of a triangle), assigns each robot to a slot using the Hungarian algorithm, and emits waypoint commands so every robot drives to its assigned slot. It re-checks the world several times per second and reissues commands only when something meaningful changes (a robot reached its waypoint, a robot was lost, the user requested a new pattern). It does not run a tight control loop and does not steer robots cycle-by-cycle — the robots handle their own "drive to point" behaviour.
+The central computer is a single Python process running on a laptop or desktop. It receives a stream of robot positions from the overhead-camera subsystem, holds a target pattern (a set of slot coordinates such as the three corners of a triangle), assigns each robot to a slot using the Hungarian algorithm, and — using each robot's camera-measured heading — emits a body-relative `(turn, distance)` move so every robot heads to its assigned slot. It re-checks the world several times per second and reissues a corrected move whenever a robot is off-target (drift from the previous open-loop move, a robot lost, the user requested a new pattern). The robots cannot self-localise, so the server is the one that decides each move; it does not, however, stream a steering signal at a fixed motor-control rate — moves are issued per frame/replan, not per millisecond.
 
 ---
 
@@ -40,13 +40,13 @@ A concrete walkthrough of what the server does from start-up:
 
 **3.4 Assignment.** The assignment solver builds a cost matrix where entry `(i, j)` is the Euclidean distance from robot *i* to slot *j*. It calls `scipy.optimize.linear_sum_assignment` and gets back the optimal assignment. Each robot now has exactly one target slot.
 
-**3.5 Path planning.** For each robot, the path planner produces a waypoint list. In the v1 baseline this is just the assigned slot — a single waypoint per robot.
+**3.5 Path planning.** For each robot, the path planner produces a waypoint list *in arena coordinates*. In the v1 baseline this is just the assigned slot — a single waypoint per robot. (The conversion from "next waypoint in arena coordinates" to the robot's body-relative `(turn, distance)` happens later, at publish time in §3.7, because it depends on the robot's current heading.)
 
 **3.6 Collision check.** Before any command is sent, the collision arbiter projects each robot's planned straight-line path forward in time and checks pairwise intersections. If two robots are predicted to collide within a configurable horizon (e.g. 2 seconds), the one with more remaining distance waits — its command is delayed by a short interval and re-evaluated on the next cycle.
 
-**3.7 Command publish.** For each robot whose path was approved, the command publisher emits a `goto` message to that robot's command channel. Both physical and simulated robots receive the same schema (see §5).
+**3.7 Command publish.** For each robot whose path was approved, the command publisher takes the next waypoint and the robot's current pose `(x, y, theta)` and encodes a body-relative move: `turn = wrap(atan2(target_y - y, target_x - x) - theta)`, `distance = hypot(target_y - y, target_x - x)`. It emits a `move` message to that robot's command channel. Both physical and simulated robots receive the same schema (see §5).
 
-**3.8 Steady state.** The server now enters its event loop. It continues ingesting camera frames, but no new commands are issued unless a *trigger* fires (§4.3). When a robot reaches its waypoint (verified from camera data, not from any robot self-report), the server marks the slot as "occupied" and the robot as "idle".
+**3.8 Steady state.** The server now enters its event loop. Because each move is open-loop, a robot will generally land slightly off its waypoint; the server compares the camera pose to the slot and, if outside tolerance (e.g. 5 cm), encodes a fresh corrective move. When a robot is within tolerance (verified from camera data, not from any robot self-report), the server marks the slot "occupied" and the robot "idle" and stops issuing moves to it. If a final orientation is required, a last pure-rotation move (`distance = 0`) trims the heading.
 
 **3.9 Re-pattern.** If the operator requests a new pattern, the cycle returns to step 3.3.
 
@@ -86,7 +86,7 @@ Builds the cost matrix and runs `scipy.optimize.linear_sum_assignment`. Returns 
 
 ### 4.6 Path planner
 
-For each (robot, slot) pair, returns a list of waypoints. Baseline implementation: a list containing just the slot. The interface is `plan(start_pose, end_pose, world_state) → [waypoint, ...]`. Designed so a future A* implementation can be dropped in without touching anything else.
+For each (robot, slot) pair, returns a list of waypoints *in arena coordinates*. Baseline implementation: a list containing just the slot. The interface is `plan(start_pose, end_pose, world_state) → [waypoint, ...]`. Designed so a future A* implementation can be dropped in without touching anything else. The planner stays in world coordinates and knows nothing about turns — the body-relative encoding is the command publisher's job (§4.8).
 
 ### 4.7 Collision arbiter
 
@@ -94,7 +94,7 @@ Given the set of proposed paths and current robot poses, produces an approved se
 
 ### 4.8 Command publisher
 
-Serialises approved commands into the message schema (§5) and hands them to the transport layer. Maintains a per-robot sequence number to detect duplicates downstream.
+Converts each approved waypoint plus the robot's current pose into a body-relative `(turn, distance)` (see §3.7), serialises it into the `move` schema (§5), and hands it to the transport layer. This is the only component that mixes a planned target with live heading, and the only one that produces robot-frame quantities. Maintains a per-robot sequence number so downstream can drop duplicate or stale moves — which matters more than under absolute targets, since replaying a relative move pushes the robot to the wrong place.
 
 ### 4.9 Logger
 
@@ -129,35 +129,34 @@ Missing robots are simply absent from `robots[]`.
 
 ### 5.2 Server → Robot (output)
 
-One message per robot, sent on assignment change or when the previous waypoint is reached.
+One message per robot, sent when the robot is off-target (drift, new assignment, recovery). All quantities are in the robot's **body frame**, computed by the server from the camera-measured heading.
 
 | Field | Type | Notes |
 |-------|------|-------|
 | `timestamp` | float | Server clock |
 | `robot_id` | int | Target robot |
-| `command` | string | `"goto"`, `"halt"`, `"resume"`, `"clear"` |
-| `waypoint.x` | float | For `goto` only |
-| `waypoint.y` | float | For `goto` only |
-| `waypoint.theta` | float | Optional final orientation |
-| `max_speed` | float | Optional cap, m/s |
+| `command` | string | `"move"` or `"halt"` |
+| `turn` | float | Relative heading change, radians, applied first. +CCW, range `(-pi, pi]`. `move` only. |
+| `distance` | float | Forward travel, metres, after the turn. `>= 0`. `move` only. |
 | `sequence` | int | Monotonic per robot |
 
-The same schema is used for physical and simulated robots — the OCD's "single shared architecture" requirement falls out of this directly.
+A pure rotation (final orientation trim) is `distance = 0`; a pure drive is `turn = 0`. `halt` stops the robot and carries no `turn`/`distance`. The same schema is used for physical and simulated robots — the OCD's "single shared architecture" requirement falls out of this directly. Full wire details and frame conventions live in `mqtt_protocol.md`.
 
 ### 5.3 No status return path in v1
 
-Robots do not send acknowledgements. The server treats the camera as ground truth: a robot has reached its waypoint when the camera says so. This avoids two-way comms complexity and matches Lesson 3's "external supervisor with full position knowledge" model.
+Robots do not send acknowledgements. The server treats the camera as ground truth: a robot has reached its slot when the camera says so, and the camera's `theta` is the *only* heading source — there is no robot-side compass or odometry report. This avoids two-way comms complexity and matches Lesson 3's "external supervisor with full position knowledge" model.
 
 ---
 
-## 6. Why waypoint mode shapes the design
+## 6. Why relative-move mode shapes the design
 
-Several properties of the server above are direct consequences of having chosen waypoint mode in the research document. Listing them here so the link is explicit:
+Several properties of the server above are direct consequences of the relative-move control model. Listing them here so the link is explicit:
 
-- **The server is event-driven, not periodic.** It does not need to run at a fixed control rate. Commands are issued only when something changes. This is only safe because robots execute autonomously between commands.
-- **The message rate is low.** A single `goto` per robot when assignment changes — perhaps once every several seconds. The transport choice (MQTT, sockets, even HTTP) is therefore not performance-critical.
-- **Latency tolerance is high.** A 200 ms delay between camera frame and command is fine. A direction-per-tick design would have failed at the same latency.
-- **The robot subsystems must each implement a local "drive to (x, y)" controller.** This is a small obligation (a P-controller on heading + a P-controller on distance) and it has been pushed onto them by this choice. The simulated-robot person and the physical-robot person both need to know this — flag it now.
+- **The heading sensor lives in the camera, not the robot.** ArUco gives the server each robot's `theta`, so the robot needs neither a compass nor a position estimate. This is what makes a body-relative `(turn, distance)` command possible: the server, not the robot, holds the world frame.
+- **The robot subsystems implement a *much smaller* obligation than a full "drive to (x, y)" controller.** They need exactly two calibrated primitives — rotate-in-place by a commanded angle, and drive forward a commanded distance — both open-loop. No P-controller, no localisation, no compass. The simulated-robot and physical-robot owners need to know this, and they need to calibrate those two primitives (see §8).
+- **The loop is closed at the server, at frame rate.** Open-loop moves drift; the server corrects by recomputing from the next camera frame. This is the honest cost of the model: it sits *between* pure waypoint mode and velocity mode. Message rate is higher than "one `goto` and forget" — expect a short burst of corrective moves per robot per repositioning — but still far below a per-millisecond steering signal. The transport (MQTT) is fine for this; it is not in the real-time-control regime.
+- **Latency tolerance is moderate.** A stale `theta` produces a slightly wrong `turn`, which the next frame corrects. Tolerable for slow robots; if robots move fast relative to the camera frame rate, corrections lag — keep robot speed conservative (see §8, robot speed cap).
+- **Sequence numbers matter more here.** Replaying an absolute `goto` is idempotent; replaying a relative `move` is not — it double-applies. Per-robot `sequence` dedup is load-bearing, not a nicety.
 - **Python is sufficient.** The numerical work happens at low rates and uses optimised C libraries under the hood (scipy, numpy). No real-time guarantees are needed.
 
 ---
@@ -191,12 +190,13 @@ ROS is mentioned because the course teaches it. ROS would be a poor fit here: th
 
 These are not blockers for starting to build the server — much of it can be developed against a fake camera input — but they must be resolved before integration:
 
-1. **Arena coordinate system.** Origin and axis orientation. The server and all other subsystems must agree, including which direction is "forward" for a robot at `theta = 0`.
+1. **Arena coordinate system and turn sign.** Origin and axis orientation, which physical direction is "+x", and that `theta` *and* the command `turn` both increase counter-clockwise. The relative-move model breaks silently if the robot's turn sign disagrees with the camera's heading sign — a robot would turn the wrong way every time. This must be nailed down and tested first.
 2. **Units.** Metres and radians assumed throughout this document. Confirm with the team.
 3. **Transport.** MQTT broker (and where it runs) or raw sockets (and port assignments). Shared decision; affects which Python library this subsystem imports.
 4. **ArUco ID allocation.** Who assigns IDs to physical robots and to simulated robots, and how does the server know which is which? Needed if any per-robot behaviour differs (e.g. simulated robots might be allowed in regions where physical robots are not).
-5. **Camera frame rate.** Affects how stale the server's view of the world can be.
-6. **Robot speed cap.** Used both for predicted-collision math and for issuing `max_speed` in commands.
+5. **Robot move-primitive calibration.** Each robot must provide two calibrated open-loop primitives: rotate-in-place by a commanded angle, and drive forward by a commanded distance. The accuracy of these sets how much per-move drift the server has to correct. (A poorly-calibrated turn still works — the camera corrects it — but costs extra corrective moves.) The robot teams own this; the server only needs to know the primitives exist.
+6. **Camera frame rate.** This is now the *correction rate* of the whole control loop, not just a freshness figure. It bounds how fast robots can usefully move before open-loop drift outruns correction.
+7. **Robot speed cap.** Used for predicted-collision math and to keep robots slow enough that per-frame correction keeps up.
 
 ---
 
@@ -232,9 +232,10 @@ Steps 1–6 require no other subsystem. They can be completed in week 2–3 even
 
 ## 11. Open items to confirm with the team
 
-- Waypoint mode requires each robot subsystem to implement a local controller. Confirm both robot owners accept this scope.
+- Relative-move mode requires each robot to provide two calibrated open-loop primitives (rotate-by-angle, drive-by-distance) — *not* a localising controller. Confirm both robot owners accept this scope and can calibrate them.
+- Turn-sign / coordinate-frame agreement (item §8.1) is the highest-risk integration point — agree and bench-test it before anything else.
 - Transport choice — get a decision in week 2.
-- Coordinate system, units, ID allocation — get decisions in week 2.
+- Units, ID allocation — get decisions in week 2.
 - Whether the Unity team would benefit from shared data types in C#, justifying a language switch.
 
 ---
@@ -250,3 +251,4 @@ See research document §7. Same reference set applies.
 | Version | Date | Changes |
 |---------|------|---------|
 | 0.1 | TBD | Initial draft based on locked decisions from research document. |
+| 0.2 | 2026-06-05 | Switched control model from waypoint mode (absolute `goto x,y`) to relative-move mode (`move turn,distance`). Rationale: robots cannot self-localise, so they cannot drive to an absolute coordinate; ArUco gives the camera each robot's heading, so the server computes a body-relative move instead. Updated §1, §2, §3.5–3.8, §4.6, §4.8, §5.2–5.3, §6, §8, §11. Supersedes the research doc's waypoint-mode decision (still recorded there as the historical trade-off study). |

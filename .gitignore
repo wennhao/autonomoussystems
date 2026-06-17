@@ -4,3 +4,6 @@ CLAUDE.md
 __pycache__/
 *.pyc
 .venv/
+.venv-gui/
+.DS_Store
+logs/
