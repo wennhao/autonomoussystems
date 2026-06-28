@@ -1,42 +1,22 @@
 import argparse
 import asyncio
 import json
-import math
 import time
 
 import paho.mqtt.client as mqtt
 
 from assignment import assign_hungarian
-from camera_input import handle_camera_frame
-from collision_arbiter import arbitrate
 from event_logger import EventLogger
 from operator_cli import OperatorCli
-from path_planner import plan_straight_paths
-from pattern_manager import PatternManager
-from state_store import StateStore
+from path_planning import arbitrate, encode_move, plan_straight_paths
+from patterns import PatternManager
+from state import StateStore, handle_camera_frame
 from trigger_evaluator import TriggerEvaluator
 
 
 CAMERA_TOPIC = "swarm/camera/frames"
 ROBOT_COMMAND_TOPIC = "swarm/robots/{robot_id}/commands"
 SLOT_TOLERANCE = 0.05  # metres; a robot within this of its slot is "arrived"
-
-
-def encode_move(pose, waypoint):
-    """Convert a world-frame waypoint + the robot's current pose into a
-    body-relative (turn, distance) move (design overview §3.7).
-
-    turn is the heading change to face the waypoint, wrapped to (-pi, pi];
-    distance is the straight-line travel after the turn, in metres.
-    """
-    target_x, target_y = waypoint
-    dx = target_x - pose.x
-    dy = target_y - pose.y
-    distance = math.hypot(dx, dy)
-    heading_error = math.atan2(dy, dx) - pose.theta
-    # Wrap to (-pi, pi] so the robot always turns the short way.
-    turn = math.atan2(math.sin(heading_error), math.cos(heading_error))
-    return turn, distance
 
 
 class MqttCentralServer:
@@ -51,6 +31,11 @@ class MqttCentralServer:
         self.logger = EventLogger(log_path)
         self.sequences = {}
         self.last_assignments = {}
+
+        # Throttled "camera frames arriving" confirmation (stdout).
+        self._frames_seen = 0
+        self._frame_log_count = 0
+        self._frame_log_time = None
 
         self.publishing = True
         self.stopping = False
@@ -134,6 +119,8 @@ class MqttCentralServer:
             await self._maybe_run_cycle()
 
     async def _handle_frame(self, frame):
+        if isinstance(frame, dict):
+            self._log_frame_receipt(frame)
         async with self._cycle_lock:
             try:
                 handle_camera_frame(self.store, frame)
@@ -142,6 +129,28 @@ class MqttCentralServer:
                 self.logger.log_error(f"bad frame: {error}")
                 return
         await self._maybe_run_cycle()
+
+    def _log_frame_receipt(self, frame):
+        """Print a throttled (~1 Hz) confirmation that camera frames are arriving.
+
+        The first frame logs immediately so the operator sees the camera connect
+        in real time; after that it summarises once per second with the measured
+        inbound rate, so a 30 fps stream doesn't flood the console.
+        """
+        self._frames_seen += 1
+        n_robots = len(frame.get("robots", []))
+        now = time.monotonic()
+        if self._frame_log_time is None:
+            print(f"▶ receiving camera frames — frame {self._frames_seen} ({n_robots} robots)")
+            self._frame_log_time = now
+            self._frame_log_count = self._frames_seen
+            return
+        elapsed = now - self._frame_log_time
+        if elapsed >= 1.0:
+            fps = (self._frames_seen - self._frame_log_count) / elapsed
+            print(f"▶ camera frame {self._frames_seen}  ({fps:.1f} fps in, {n_robots} robots)")
+            self._frame_log_time = now
+            self._frame_log_count = self._frames_seen
 
     async def _maybe_run_cycle(self):
         async with self._cycle_lock:

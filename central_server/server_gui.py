@@ -15,8 +15,8 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from mqtt_receiver import MqttCentralServer
-from pattern_manager import PatternManager
+from patterns import PatternManager
+from server import MqttCentralServer
 
 
 REFRESH_MS = 200  # robot table / status refresh interval

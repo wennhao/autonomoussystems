@@ -1,6 +1,7 @@
 import argparse
 import datetime
 import json
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -38,7 +39,7 @@ def _pixel_center(corners_entry: np.ndarray) -> np.ndarray:
 def compute_homography(
     pixel_points: np.ndarray,
     arena_points: np.ndarray,
-) -> np.ndarray | None:
+) -> Optional[np.ndarray]:
     H, _ = cv2.findHomography(pixel_points, arena_points, cv2.RANSAC, 5.0)
     return H
 

@@ -60,7 +60,10 @@ One message per robot:
 
 ```bash
 mosquitto -v                                                # broker
-python3 mqtt_receiver.py --host localhost --port 1883       # server
+python3 server.py --host localhost --port 1883             # server
 mosquitto_sub -h localhost -t swarm/robots/1/commands       # watch output
-mosquitto_pub -h localhost -t swarm/camera/frames -m '{"timestamp":1779207217.077376,"frame_id":1,"robots":[{"robot_id":1,"x":0.10,"y":0.20,"theta":0.00,"confidence":0.95}]}'
+mosquitto_pub -h localhost -t swarm/camera/frames -m '{"timestamp":'"$(date +%s)"'.0,"frame_id":1,"robots":[{"robot_id":1,"x":0.10,"y":0.20,"theta":0.00,"confidence":0.95}]}'
 ```
+
+`timestamp` must be current — the server drops robots whose frames are older than
+0.5 s as lost, so use `$(date +%s)` rather than a hardcoded value.

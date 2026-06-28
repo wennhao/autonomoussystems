@@ -1,4 +1,49 @@
+"""Path planning: produce per-robot waypoints, turn them into relative moves,
+and hold back moves that would collide.
+
+Three steps that operate on the same paths, previously split across
+path_planner.py and collision_arbiter.py (plus encode_move, which used to live
+in the MQTT server):
+
+- `plan_straight_paths` — one straight-line waypoint per robot (its assigned slot).
+- `encode_move` — convert a world-frame waypoint + the robot's live pose into a
+  body-relative (turn, distance) move.
+- `arbitrate` — drop the subset of moves predicted to collide this tick.
+"""
+
 import math
+
+
+# ── waypoint planning ────────────────────────────────────────────────────────
+
+def plan_straight_paths(robots, slots, assignments):
+    paths = {}
+    for robot in robots:
+        robot_id = robot.robot_id
+        slot_index = assignments[robot_id]
+        target_slot = slots[slot_index]
+        paths[robot_id] = [target_slot]
+    return paths
+
+
+def encode_move(pose, waypoint):
+    """Convert a world-frame waypoint + the robot's current pose into a
+    body-relative (turn, distance) move (design overview §3.7).
+
+    turn is the heading change to face the waypoint, wrapped to (-pi, pi];
+    distance is the straight-line travel after the turn, in metres.
+    """
+    target_x, target_y = waypoint
+    dx = target_x - pose.x
+    dy = target_y - pose.y
+    distance = math.hypot(dx, dy)
+    heading_error = math.atan2(dy, dx) - pose.theta
+    # Wrap to (-pi, pi] so the robot always turns the short way.
+    turn = math.atan2(math.sin(heading_error), math.cos(heading_error))
+    return turn, distance
+
+
+# ── collision arbitration ────────────────────────────────────────────────────
 
 SAFETY_MARGIN = 0.15   # metres; min allowed separation. Tune from test data.
 ROBOT_SPEED = 0.2      # m/s; assumed constant travel speed.

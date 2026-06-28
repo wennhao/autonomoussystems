@@ -3,7 +3,22 @@
 Camera reads ArUco markers → central server assigns robots to formation slots → sends movement commands over MQTT.
 
 ```
-Phone/Camera  →  [swarm/camera/frames]  →  Central Server  →  [swarm/robots/{id}/commands]  →  Robots
+┌─────────────────────────────────────────────────────┐
+│                  MQTT Broker (localhost)             │
+└──────────┬──────────────────────────┬───────────────┘
+           │ swarm/camera/frames      │ swarm/robots/{id}/commands
+           │ (robot poses, 30 Hz)     │ (relative move commands)
+           ▼                          ▲
+┌──────────────────┐        ┌─────────────────────────┐
+│  Camera source   │        │     Central Server      │
+│  Unity / ArUco   │        │  central_server/        │
+└──────────────────┘        │  - assign (Hungarian)   │
+                            │  - plan paths           │
+┌──────────────────┐        │  - publish commands     │
+│  Robots          │        └─────────────────────────┘
+│  Unity sim  ◄────┘
+│  Physical carts
+└──────────────────┘
 ```
 
 ---
@@ -14,6 +29,7 @@ Phone/Camera  →  [swarm/camera/frames]  →  Central Server  →  [swarm/robot
 cd central_server
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+python3 server.py --host localhost --port 1883
 ```
 
 Install MQTT broker (macOS):
