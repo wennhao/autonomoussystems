@@ -10,7 +10,7 @@
 const char* WIFI_SSID = "JOUW_WIFI_NAAM";
 const char* WIFI_PASS = "JOUW_WIFI_WACHTWOORD";
 
-const char* MQTT_HOST = "172.20.10.2";
+const char* MQTT_HOST = "172.20.10.3";
 const uint16_t MQTT_PORT = 1883;
 const char* MQTT_USER = "";
 const char* MQTT_PASS = "";
