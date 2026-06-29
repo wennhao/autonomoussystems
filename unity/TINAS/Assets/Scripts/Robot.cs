@@ -12,10 +12,10 @@ public class Robot : MonoBehaviour
     private float distance = 0;
     private bool halt = true;
 
-    private const float turnSpeed = Mathf.PI / 4; // per second
+    private const float TURN_90_MS = 3000; // per second
     private const float turnThreshold = 0.01f;
 
-    private const float driveSpeed = 5f; // per second
+    private const float DIST_PER_SEC = 5f; // per second
     private const float distanceThreshold = 0.1f;
 
     // Start is called once before the first execution of Update after the MonoBehaviour is created
@@ -104,7 +104,8 @@ public class Robot : MonoBehaviour
 
     private void Turn()
     {
-        float maxStep = turnSpeed * Time.deltaTime;
+        float turnPerSecond = (Mathf.PI / 2) / (TURN_90_MS / 1000);
+        float maxStep = turnPerSecond * Time.deltaTime;
         float step = Mathf.Clamp(turn, -maxStep, maxStep);
 
         transform.Rotate(0f, step * Mathf.Rad2Deg, 0f);
@@ -116,7 +117,7 @@ public class Robot : MonoBehaviour
     private void Move()
     {
         
-        float maxStep = driveSpeed * Time.deltaTime;
+        float maxStep = DIST_PER_SEC * Time.deltaTime;
         float step = Mathf.Clamp(distance, -maxStep, maxStep);
 
         transform.Translate(0f, 0f, step);
