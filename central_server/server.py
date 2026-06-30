@@ -254,7 +254,7 @@ class MqttCentralServer:
         command = {
             "timestamp": time.time(),
             "robot_id": robot_id,
-            "command": "halt",
+            "command": "stop",
             "sequence": self._next_sequence(robot_id),
         }
         self._publish(robot_id, command)
