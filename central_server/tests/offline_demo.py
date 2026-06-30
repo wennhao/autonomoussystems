@@ -1,5 +1,9 @@
 import argparse
+import os
+import sys
 import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'modules'))
 
 from assignment import assign_hungarian
 from path_planning import SLOT_TOLERANCE, arbitrate, encode_move, plan_straight_paths

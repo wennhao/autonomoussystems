@@ -11,9 +11,13 @@ exactly as the existing CLI does from its executor thread.
 import argparse
 import asyncio
 import math
+import os
+import sys
 import threading
 import tkinter as tk
 from tkinter import ttk
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modules'))
 
 from patterns import PatternManager
 from server import MqttCentralServer

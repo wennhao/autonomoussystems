@@ -5,6 +5,8 @@ import os
 import sys
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'modules'))
+
 import paho.mqtt.client as mqtt
 
 from assignment import assign_hungarian
