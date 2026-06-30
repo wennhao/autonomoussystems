@@ -14,6 +14,9 @@ in the MQTT server):
 import math
 
 
+SLOT_TOLERANCE = 0.05  # metres; a robot within this of its slot is "arrived"
+
+
 # ── waypoint planning ────────────────────────────────────────────────────────
 
 def plan_straight_paths(robots, slots, assignments):

@@ -31,12 +31,14 @@ agreement; do not change it unilaterally.
 
 ## Setup
 
-Python 3.9.6. A virtualenv is committed at the **repo root** (`../.venv`).
+Python 3.11+ (developed and tested on 3.11; see design overview §7 for the choice).
+A virtualenv is expected at the **repo root** (`../.venv`).
 
 ```bash
 # from the repo root
 source .venv/bin/activate
-pip install -r central_server/requirements.txt   # paho-mqtt, scipy, opencv-contrib-python, numpy
+# paho-mqtt, scipy, opencv-contrib-python, numpy, websockets, rich
+pip install -r central_server/requirements.txt
 ```
 
 Run everything from **inside `central_server/`** — the modules use flat imports
@@ -97,13 +99,43 @@ mosquitto -v                                                    # terminal 1: br
 python3 server.py --host localhost --port 1883           # terminal 2: this server
 mosquitto_sub -h localhost -t swarm/robots/1/commands           # terminal 3: watch output
 mosquitto_pub -h localhost -t swarm/camera/frames \
-  -m '{"timestamp":'"$(date +%s)"'.0,"frame_id":1,"robots":[{"robot_id":1,"x":0.1,"y":0.2,"theta":0.0,"confidence":0.95}]}'   # terminal 4: inject a frame
+  -m '{"frame_id":1,"robots":[{"robot_id":1,"x":0.1,"y":0.2,"theta":0.0,"confidence":0.95}]}'   # terminal 4: inject a frame
 ```
 
-The `timestamp` must be current — the server drops robots whose frames are older
-than 0.5 s as lost, so use `$(date +%s)` rather than a hardcoded value.
+No timestamp is needed — robots never expire, so any frame is accepted as-is.
+(On Windows PowerShell, pipe the JSON to `mosquitto_pub -s` instead of `-m`,
+which strips the double quotes from native-exe arguments.)
 
 There is no test suite, linter, or build step.
+
+## Operator console
+
+Running `server.py` without `--no-cli` opens an interactive console (`swarm>`)
+that controls the whole loop from one terminal — including launching the camera.
+Type `help` for the full list. Highlights:
+
+| Command | Does |
+|---|---|
+| `camera start <src> [aruco\|demo]` | Launch the camera publisher (defaults to `aruco` if calibrated, else `demo`) |
+| `camera stop` / `camera` | Stop it / show camera process + frame status (fps, last seen) |
+| `camera check <url>` | Test a stream is reachable without publishing |
+| `calib` | Show arena calibration status (from `--calibration`, default `camera/arena_calibration.json`) |
+| `line\|circle\|triangle [size]`, `center <x> <y>` | Choose the formation (replans immediately) |
+| `robots` | Per-robot table: position, assigned slot, distance-to-slot, ETA, state |
+| `expect [id ...]` | Set which robot ids you expect, for the health check |
+| `health` | One-shot check: camera feed / calibration / expected robots / convergence |
+| `dashboard` (alias `watch`) | Live full-screen dashboard, refreshing ~2×/sec — press `q` to exit |
+| `halt`, `stop`, `start`, `quit` | Halt all robots / pause / resume publishing / shut down (also stops the camera) |
+
+The dashboard and one-shot commands all render the same snapshot
+(`status_snapshot.build_status`). The camera runs as a separate subprocess the
+console manages (`camera_control.py`); its output is logged to `logs/camera.log`.
+
+Prefer a window? `python server_gui.py` runs the same server with a **top-down
+arena canvas** (robots as dots with heading arrows, target slots as numbered
+rings, dashed line to each robot's slot) plus the Line/Circle/Triangle controls —
+a graphical alternative to the terminal console. See
+[`docs/tests/04_operator_console.md`](docs/tests/04_operator_console.md) §C.
 
 ## Pipeline
 
@@ -113,7 +145,7 @@ steps directly:
 ```
 camera frame (dict)
   → state.handle_camera_frame              # parse JSON robots → Pose, write to StateStore
-  → state.StateStore.all_active(now)       # robots seen within the last 0.5s; rest marked lost
+  → state.StateStore.all_active()          # every robot ever seen; robots never expire
   → patterns.PatternManager.slots          # generate target slot coordinates for N robots
   → assignment.assign_hungarian            # map robot_id → slot index (optimal, Euclidean cost)
   → path_planning.plan_straight_paths      # robot_id → [target slot] (single waypoint)
@@ -122,13 +154,13 @@ camera frame (dict)
 ```
 
 Each step is a plain, swappable module. Core data types live in `state.py`:
-`Pose(x, y, theta, confidence?)` and `RobotState(robot_id, pose, last_seen, lost)`.
+`Pose(x, y, theta, confidence?)` and `RobotState(robot_id, pose)`.
 
 ## Design docs
 
 Read these before architectural changes — they explain *why* each choice was made:
 
-- [`docs/centralised_computer_research.md`](docs/centralised_computer_research.md) — trade-off study
-- [`docs/central_computer_design_overview.md`](docs/central_computer_design_overview.md) — component model and lifecycle
-- [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md) — the wire contract
-- [`docs/tests/`](docs/tests/README.md) — hands-on test suite (camera + server → ArUco markers → full end-to-end)
+- [`docs/central_computer_design_overview.md`](docs/central_computer_design_overview.md) — **start here.** Component model and lifecycle (the authoritative current design)
+- [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md) — the wire contract with the camera/robot/Unity teams (don't change unilaterally)
+- [`docs/centralised_computer_research.md`](docs/centralised_computer_research.md) — the original trade-off study. **Historical:** its control-model recommendation (waypoint/`goto`) was superseded by relative-move; the design overview is current
+- [`docs/tests/`](docs/tests/README.md) — hands-on test suite (connect → camera+server → ArUco → full end-to-end → operator console), plus [`docs/tests/05_integration_checklist.md`](docs/tests/05_integration_checklist.md) for the cross-team hardware/Unity gotchas to watch before a live demo

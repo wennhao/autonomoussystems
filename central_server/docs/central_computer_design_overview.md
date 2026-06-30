@@ -24,7 +24,7 @@ The remaining open dependencies on other subsystems (transport choice, coordinat
 
 ## 2. What the server is, in one paragraph
 
-The central computer is a single Python process running on a laptop or desktop. It receives a stream of robot positions from the overhead-camera subsystem, holds a target pattern (a set of slot coordinates such as the three corners of a triangle), assigns each robot to a slot using the Hungarian algorithm, and — using each robot's camera-measured heading — emits a body-relative `(turn, distance)` move so every robot heads to its assigned slot. It re-checks the world several times per second and reissues a corrected move whenever a robot is off-target (drift from the previous open-loop move, a robot lost, the user requested a new pattern). The robots cannot self-localise, so the server is the one that decides each move; it does not, however, stream a steering signal at a fixed motor-control rate — moves are issued per frame/replan, not per millisecond.
+The central computer is a single Python process running on a laptop or desktop. It receives a stream of robot positions from the overhead-camera subsystem, holds a target pattern (a set of slot coordinates such as the three corners of a triangle), assigns each robot to a slot using the Hungarian algorithm, and — using each robot's camera-measured heading — emits a body-relative `(turn, distance)` move so every robot heads to its assigned slot. It re-checks the world several times per second and reissues a corrected move whenever a robot is off-target (drift from the previous open-loop move, or the user requested a new pattern). The robots cannot self-localise, so the server is the one that decides each move; it does not, however, stream a steering signal at a fixed motor-control rate — moves are issued per frame/replan, not per millisecond.
 
 ---
 
@@ -34,7 +34,7 @@ A concrete walkthrough of what the server does from start-up:
 
 **3.1 Boot.** The server starts, opens its connection to the transport (MQTT broker or TCP socket), subscribes to the camera-output channel, and waits for the first position frame. No commands are sent yet.
 
-**3.2 Discovery.** As camera frames arrive, the server populates its state store with one entry per detected `robot_id`. Each entry holds the latest pose `(x, y, theta)` and a `last_seen` timestamp. The server now knows how many robots exist and where they are.
+**3.2 Discovery.** As camera frames arrive, the server populates its state store with one entry per detected `robot_id`, holding the latest pose `(x, y, theta)`. The server now knows how many robots exist and where they are. Robots never expire: once seen, a `robot_id` stays in the store (and stays active) until the server restarts.
 
 **3.3 Pattern request.** The operator (or a configuration file, or a hardcoded default) selects a pattern: e.g. "triangle, side 0.6 m, centred on arena origin". The pattern manager generates the corresponding slot list: three target points in arena coordinates.
 
@@ -46,7 +46,20 @@ A concrete walkthrough of what the server does from start-up:
 
 **3.7 Command publish.** For each robot whose path was approved, the command publisher takes the next waypoint and the robot's current pose `(x, y, theta)` and encodes a body-relative move: `turn = wrap(atan2(target_y - y, target_x - x) - theta)`, `distance = hypot(target_y - y, target_x - x)`. It emits a `move` message to that robot's command channel. Both physical and simulated robots receive the same schema (see §5).
 
-**3.8 Steady state.** The server now enters its event loop. Because each move is open-loop, a robot will generally land slightly off its waypoint; the server compares the camera pose to the slot and, if outside tolerance (e.g. 5 cm), encodes a fresh corrective move. When a robot is within tolerance (verified from camera data, not from any robot self-report), the server marks the slot "occupied" and the robot "idle" and stops issuing moves to it. If a final orientation is required, a last pure-rotation move (`distance = 0`) trims the heading.
+**3.8 Steady state.** The server now enters its event loop. Because each move is open-loop, a robot will generally land slightly off its waypoint; the server compares the camera pose to the slot and, if outside tolerance (e.g. 5 cm), encodes a fresh corrective move. When a robot is within tolerance (verified from camera data, not from any robot self-report), it stops issuing moves to it.
+
+> **Implementation note (v1, as built).** Two refinements described above are
+> *intentionally not implemented* — the v1 server achieves the same observable
+> effect without them:
+> - **No explicit "occupied"/"idle" marking.** Arrival is enforced purely by
+>   per-robot slot-tolerance gating at publish time (`SLOT_TOLERANCE`, 5 cm): an
+>   arrived robot simply gets no further move. There is no stored idle state, so
+>   the server cannot yet emit a "formation complete" signal (tracked in `TODO.md`).
+> - **No final-orientation trim.** Formations only require robots to reach the
+>   right *spots*, not a target heading, so the optional closing pure-rotation
+>   move (`distance = 0`) is not produced. `encode_move` points a robot at its
+>   slot and stops on arrival. The `move` schema (§5.2) still *supports* a pure
+>   rotation if a future requirement needs one.
 
 **3.9 Re-pattern.** If the operator requests a new pattern, the cycle returns to step 3.3.
 
@@ -62,17 +75,14 @@ A thin wrapper around the chosen transport (MQTT or sockets). Two responsibiliti
 
 ### 4.2 State store
 
-Holds the latest pose for every known robot. Methods: `update(robot_id, pose, timestamp)`, `get(robot_id)`, `all_active(now)`. Robots not seen for more than 500 ms are marked lost; lost robots are excluded from assignment but kept in the store so they can be recovered if detection resumes.
+Holds the latest pose for every known robot. Methods: `update(robot_id, pose)`, `get(robot_id)`, `all_active()`. Robots never expire — once seen, a robot stays in the store and stays active until the server restarts. There is no time-based lost-detection, so the frame `timestamp` is not used for liveness (it is ignored if present).
 
 ### 4.3 Trigger evaluator
 
 A small piece of logic that decides whether the server needs to act on this tick. Triggers:
 
-- New camera frame ingested and a robot has reached its waypoint (within tolerance, e.g. 5 cm).
-- A robot was lost (no detection for > 500 ms).
-- A previously-lost robot was recovered.
 - The operator requested a new pattern.
-- 1-second periodic fallback (catch-all in case a real trigger was missed).
+- 1-second periodic fallback (catch-all). Because robots never expire, the active set only grows, and the fallback re-plans for any newly seen robot within one interval. Reaching a waypoint is not a separate trigger — per-robot slot-tolerance gating at publish time (within 5 cm) stops commands to arrived robots and re-issues corrective moves to drifting ones on the next cycle.
 
 If no trigger fires, the server does nothing. This is the efficient bit — most ticks are idle.
 
@@ -116,7 +126,7 @@ One message per camera frame, all detected robots in a single payload.
 
 | Field | Type | Notes |
 |-------|------|-------|
-| `timestamp` | float | Seconds since epoch, set by camera subsystem |
+| `timestamp` | float | Seconds since epoch, set by camera subsystem. Accepted but ignored — not used for liveness |
 | `frame_id` | int | Monotonic; for dedup and ordering |
 | `robots` | list | One entry per detected robot |
 | `robots[].robot_id` | int | ArUco marker ID |
@@ -208,7 +218,7 @@ To prevent scope creep:
 - It does not run vision algorithms — the camera subsystem already gives it parsed poses.
 - It does not simulate physics — Unity does that for sim robots; reality does it for physical robots.
 - It does not own the transport layer. It uses whatever transport the team picks.
-- It does not manage robot hardware health (battery, connectivity drops). It can detect "robot lost" via the camera but cannot diagnose why.
+- It does not manage robot hardware health (battery, connectivity drops), and it does not detect "robot lost": once a robot is seen it stays in the roster until the server restarts, even if the camera stops detecting it.
 
 ---
 
@@ -252,3 +262,4 @@ See research document §7. Same reference set applies.
 |---------|------|---------|
 | 0.1 | TBD | Initial draft based on locked decisions from research document. |
 | 0.2 | 2026-06-05 | Switched control model from waypoint mode (absolute `goto x,y`) to relative-move mode (`move turn,distance`). Rationale: robots cannot self-localise, so they cannot drive to an absolute coordinate; ArUco gives the camera each robot's heading, so the server computes a body-relative move instead. Updated §1, §2, §3.5–3.8, §4.6, §4.8, §5.2–5.3, §6, §8, §11. Supersedes the research doc's waypoint-mode decision (still recorded there as the historical trade-off study). |
+| 0.3 | 2026-06-30 | Documented v1 as-built deviations so they are no longer silent mismatches: (a) "robot reached waypoint" is not a separate replan trigger — it is replaced by publish-time slot-tolerance gating plus the 1 Hz fallback (§4.3, already reflected); (b) no explicit slot-"occupied"/robot-"idle" state and no final-orientation trim (§3.8 implementation note). No behavioural change — these record decisions already made in code. Added cross-team integration risks reference (`docs/tests/05_integration_checklist.md`). |

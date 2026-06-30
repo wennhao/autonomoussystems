@@ -77,6 +77,15 @@ def make_triangle_pattern(
     return triangle
 
 
+def _validate_param(param: float) -> None:
+    """Pattern size must be positive. A zero or negative spacing/radius/side
+    collapses every slot onto the centre (all robots sent to one point) or
+    mirrors the formation — reject it at the boundary instead of producing a
+    degenerate pattern the operator can't see is wrong."""
+    if param <= 0:
+        raise ValueError(f"pattern size must be > 0, got {param}")
+
+
 class PatternManager:
     """Holds the active formation pattern and produces slot coordinates.
 
@@ -90,15 +99,20 @@ class PatternManager:
     def __init__(self, kind="line", center=(0.5, 0.5), param=0.2):
         if kind not in self.KINDS:
             raise ValueError(f"unknown pattern {kind!r}; choose from {self.KINDS}")
+        _validate_param(param)
         self.kind = kind
         self.center = center
         self.param = param
         self.version = 0
 
     def set(self, kind=None, center=None, param=None):
+        # Validate every input before mutating anything, so a bad value can't
+        # leave the manager half-updated (new kind, stale version).
+        if kind is not None and kind not in self.KINDS:
+            raise ValueError(f"unknown pattern {kind!r}; choose from {self.KINDS}")
+        if param is not None:
+            _validate_param(param)
         if kind is not None:
-            if kind not in self.KINDS:
-                raise ValueError(f"unknown pattern {kind!r}; choose from {self.KINDS}")
             self.kind = kind
         if center is not None:
             self.center = center

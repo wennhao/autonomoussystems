@@ -167,7 +167,7 @@ def main():
         metavar=("ID0", "ID1", "ID2", "ID3"),
         help="ArUco IDs of the 4 reference corner markers",
     )
-    parser.add_argument("--dict", default="DICT_4X4_100", help="ArUco dictionary name")
+    parser.add_argument("--dict", default="DICT_4X4_250", help="ArUco dictionary name")
     args = parser.parse_args()
 
     corner_positions = [

@@ -11,6 +11,11 @@ pass — this is the acceptance test for the whole subsystem.
                                             (assign N robots → N slots, optimally)
 ```
 
+> **Works on macOS, Linux, and Windows.** Activate the venv per the
+> [platform notes](README.md#platform-notes-macos--linux-vs-windows)
+> (macOS/Linux `source .venv/bin/activate`, Windows `.venv\Scripts\Activate.ps1`),
+> then use bare `python` as below.
+
 ## What "a cycle" and "a trigger" mean
 
 The server doesn't replan every tick. Each tick the **trigger evaluator** decides
@@ -19,13 +24,13 @@ collision-check → publish). Triggers (see
 [`../central_computer_design_overview.md`](../central_computer_design_overview.md)
 §3, §4.3):
 
-- the active-robot set changed (a robot was lost or recovered),
 - the operator changed the pattern,
 - a ~1 Hz periodic fallback (catch-all).
 
-Robots not seen for 500 ms are marked **lost** and dropped from assignment until
-they reappear. Commands are body-relative `move` (`turn` + `distance`) per the
-wire contract in [`../mqtt_protocol.md`](../mqtt_protocol.md).
+Robots **never expire**: once a robot is seen it stays in the active set until
+the server restarts, and the ~1 Hz fallback re-plans for any newly seen robot
+within one interval. Commands are body-relative `move` (`turn` + `distance`) per
+the wire contract in [`../mqtt_protocol.md`](../mqtt_protocol.md).
 
 ## 1. Set up
 
@@ -36,13 +41,22 @@ Broker, calibration, and publisher exactly as in
 
 ## 2. Start the server with a formation
 
-Pick the target pattern up front (inside `central_server/`):
+Pick the target pattern up front (inside `central_server/`, venv active):
 
 ```bash
 cd central_server
-python3 server.py --host localhost --port 1883 \
+python server.py --host localhost --port 1883 \
   --pattern triangle --center 0.5 0.4 --param 0.3
 ```
+
+> **Windows (PowerShell)** — backslash `cd`, and backtick `` ` `` for line
+> continuation:
+>
+> ```powershell
+> cd central_server
+> python server.py --host localhost --port 1883 `
+>   --pattern triangle --center 0.5 0.4 --param 0.3
+> ```
 
 - `--pattern` — `line` | `triangle` | `circle`.
 - `--center X Y` — formation centre in metres (keep it inside the arena).
@@ -65,7 +79,8 @@ mosquitto_sub -h localhost -t 'swarm/robots/+/commands' -v
 - Each robot marker gets `move` commands on its own
   `swarm/robots/{id}/commands` topic.
 - The server log shows a cycle line per replan, e.g.
-  `Cycle [recovered=[1, 2, 3]]: 3 active, commanded [1, 2, 3], deferred []`.
+  `Cycle [fallback-1hz]: 3 active, commanded [1, 2, 3], deferred []` (the first
+  cycle also lists `pattern-change`).
 - As you nudge markers toward the formation, each one's `distance` trends to 0
   and its commands stop within 5 cm of its slot (`SLOT_TOLERANCE`); the markers
   settle into the chosen shape.
@@ -75,16 +90,20 @@ mosquitto_sub -h localhost -t 'swarm/robots/+/commands' -v
 
 Things to exercise:
 
-- **Lost/recovered:** cover one marker — within ~0.5 s it drops from the active
-  set (a `lost` trigger); uncover it and it rejoins (a `recovered` trigger), and
-  the formation re-solves for the new count.
 - **Re-pattern:** switch `--pattern` from the operator console and confirm every
   robot re-targets the new shape.
+- **Add a robot:** drop a new marker into the arena — within ~1 s (the fallback
+  interval) it joins the active set and the formation re-solves for the new count.
+
+> Note: robots never expire, so covering or removing a marker does **not** drop
+> it from the active set — the server keeps commanding its last-known slot. Lost
+> robots are no longer detected; restart the server to clear the roster.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
+| *'source' is not recognized* (Windows) | Activate with `.venv\Scripts\Activate.ps1`. See [platform notes §1](README.md#1-create-and-activate-the-venv-repo-root). |
 | Only some markers get commands | The others aren't detected (see `robots []` row in test 2) or are already within 5 cm of a slot. Check the publisher's per-frame `robots [...]` log. |
 | Robots fight over / oscillate between slots | Markers crowded tighter than the slot spacing, or the formation `--param` is smaller than the markers can resolve. Spread markers out or enlarge `--param`. |
 | Two robots assigned to swap and cross | Expected — the collision arbiter defers the one with more remaining distance for a tick; it resumes next cycle. |

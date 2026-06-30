@@ -2,8 +2,19 @@
 
 **Project:** Swarm Disaster (TINLab Autonomous Systems)
 **Subsystem owner:** *to be filled*
-**Status:** Draft v0.1
+**Status:** Draft v0.1 — **historical trade-off study (partially superseded)**
 **Purpose:** Surface and analyse the open design decisions for the centralised computer subsystem before locking down requirements (SRS), architecture (SSDD), and interfaces (IDD).
+
+> ⚠️ **Read this as the historical decision log, not the current design.**
+> This document recommends **waypoint mode** (absolute `goto {x, y}` targets,
+> §3.1, §3.8.2, §5). That decision was later **reversed**: the robots cannot
+> self-localise, so the system uses **relative-move mode** (`move {turn, distance}`)
+> instead. The authoritative, as-built design is
+> [`central_computer_design_overview.md`](central_computer_design_overview.md)
+> and the wire contract is [`mqtt_protocol.md`](mqtt_protocol.md). Where this doc
+> and the design overview disagree, the design overview wins. This file is kept
+> for the trade-off analysis (why each option was weighed) that the SRS/SSDD/IDD
+> reference — not as a guide to what the server actually does.
 
 ---
 

@@ -1,14 +1,19 @@
 import argparse
 import asyncio
 import json
+import os
+import sys
 import time
 
 import paho.mqtt.client as mqtt
 
 from assignment import assign_hungarian
+from camera_control import CameraProcess
 from event_logger import EventLogger
 from operator_cli import OperatorCli
-from path_planning import arbitrate, encode_move, plan_straight_paths
+from path_planning import (
+    SLOT_TOLERANCE, arbitrate, encode_move, plan_straight_paths,
+)
 from patterns import PatternManager
 from state import StateStore, handle_camera_frame
 from trigger_evaluator import TriggerEvaluator
@@ -16,14 +21,21 @@ from trigger_evaluator import TriggerEvaluator
 
 CAMERA_TOPIC = "swarm/camera/frames"
 ROBOT_COMMAND_TOPIC = "swarm/robots/{robot_id}/commands"
-SLOT_TOLERANCE = 0.05  # metres; a robot within this of its slot is "arrived"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_CALIBRATION = "camera/arena_calibration.json"
 
 
 class MqttCentralServer:
     def __init__(self, broker_host, broker_port, patterns=None,
-                 log_path="logs/central_server.jsonl", enable_cli=True):
+                 log_path="logs/central_server.jsonl", enable_cli=True,
+                 calibration_path=DEFAULT_CALIBRATION):
         self.broker_host = broker_host
         self.broker_port = broker_port
+        # Resolve relative paths against this file's dir (not cwd) and make it
+        # absolute so the camera subprocess (different cwd) finds it too.
+        if not os.path.isabs(calibration_path):
+            calibration_path = os.path.join(_HERE, calibration_path)
+        self.calibration_path = os.path.abspath(calibration_path)
 
         self.store = StateStore()
         self.patterns = patterns or PatternManager()
@@ -32,10 +44,23 @@ class MqttCentralServer:
         self.sequences = {}
         self.last_assignments = {}
 
+        # The operator console launches/stops the camera publisher through this.
+        self.camera = CameraProcess()
+        # Robots the operator expects to see (for the health check); None = unset.
+        self.expected_robots = None
+
         # Throttled "camera frames arriving" confirmation (stdout).
         self._frames_seen = 0
         self._frame_log_count = 0
         self._frame_log_time = None
+
+        # Latest camera/cycle telemetry for the operator console (read-only).
+        self.last_frame_wall = None     # time.time() of the most recent frame
+        self.last_fps = 0.0             # inbound rate from the 1 Hz window
+        self.last_robot_count = 0       # robots in the most recent frame
+        self.last_commanded = []        # robot_ids issued a move last cycle
+        self.last_deferred = []         # robot_ids held by the collision arbiter
+        self.last_reasons = []          # trigger reasons of the last cycle
 
         self.publishing = True
         self.stopping = False
@@ -75,6 +100,9 @@ class MqttCentralServer:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
+        if self.camera.is_running():
+            print("Stopping camera publisher...")
+            self.camera.stop()
         self.client.loop_stop()
         self.client.disconnect()
         self.logger.close()
@@ -139,6 +167,9 @@ class MqttCentralServer:
         """
         self._frames_seen += 1
         n_robots = len(frame.get("robots", []))
+        # Per-frame telemetry the operator console reads.
+        self.last_frame_wall = time.time()
+        self.last_robot_count = n_robots
         now = time.monotonic()
         if self._frame_log_time is None:
             print(f"▶ receiving camera frames — frame {self._frames_seen} ({n_robots} robots)")
@@ -148,6 +179,7 @@ class MqttCentralServer:
         elapsed = now - self._frame_log_time
         if elapsed >= 1.0:
             fps = (self._frames_seen - self._frame_log_count) / elapsed
+            self.last_fps = fps
             print(f"▶ camera frame {self._frames_seen}  ({fps:.1f} fps in, {n_robots} robots)")
             self._frame_log_time = now
             self._frame_log_count = self._frames_seen
@@ -155,7 +187,7 @@ class MqttCentralServer:
     async def _maybe_run_cycle(self):
         async with self._cycle_lock:
             now = time.time()
-            active = self.store.all_active(now)
+            active = self.store.all_active()
             reasons = self.triggers.evaluate(active, self.patterns.version, now)
             if not reasons:
                 return
@@ -165,8 +197,11 @@ class MqttCentralServer:
     # ── planning cycle ─────────────────────────────────────────────────────────
 
     def _run_cycle(self, active, reasons, now):
+        self.last_reasons = reasons
         if not active:
             self.last_assignments = {}
+            self.last_commanded = []
+            self.last_deferred = []
             self.logger.log_cycle(now=now, reasons=reasons, robots=active,
                                   assignments={}, commanded=[], deferred=[])
             return
@@ -194,6 +229,8 @@ class MqttCentralServer:
                 self._publish_move(robot_id, turn, distance)
                 commanded.append(robot_id)
 
+        self.last_commanded = commanded
+        self.last_deferred = deferred
         print(f"Cycle [{', '.join(reasons)}]: {len(active)} active, "
               f"commanded {commanded}, deferred {deferred}")
         self.logger.log_cycle(now=now, reasons=reasons, robots=active,
@@ -228,7 +265,7 @@ class MqttCentralServer:
 
     def halt_all(self):
         """Broadcast a halt to every currently active robot. Returns the count."""
-        active = self.store.all_active(time.time())
+        active = self.store.all_active()
         for robot in active:
             self._publish_halt(robot.robot_id)
         return len(active)
@@ -241,19 +278,18 @@ class MqttCentralServer:
     # ── operator status ────────────────────────────────────────────────────────
 
     def print_status(self):
-        now = time.time()
-        active = self.store.all_active(now)
+        active = self.store.all_active()
         print(f"pattern: {self.patterns.kind} param={self.patterns.param} "
               f"centre={self.patterns.center} | publishing: {self.publishing}")
         if not active:
             print("no active robots")
             return
-        print(f"{'robot':<6}{'slot':<6}{'x':<8}{'y':<8}{'theta':<8}{'lost':<6}")
+        print(f"{'robot':<6}{'slot':<6}{'x':<8}{'y':<8}{'theta':<8}")
         for robot in active:
             slot = self.last_assignments.get(robot.robot_id, "-")
             print(f"{robot.robot_id:<6}{str(slot):<6}"
                   f"{robot.pose.x:<8.2f}{robot.pose.y:<8.2f}"
-                  f"{robot.pose.theta:<8.2f}{str(robot.lost):<6}")
+                  f"{robot.pose.theta:<8.2f}")
 
     @staticmethod
     def _create_client():
@@ -274,12 +310,21 @@ def parse_args():
                         help="pattern size: spacing (line) / radius (circle) / side (triangle)")
     parser.add_argument("--log-path", default="logs/central_server.jsonl",
                         help="JSON-lines log output path")
+    parser.add_argument("--calibration", default=DEFAULT_CALIBRATION,
+                        help="arena calibration file the console reports on and the "
+                             "camera publisher uses")
     parser.add_argument("--no-cli", action="store_true",
                         help="run headless, without the operator console")
     return parser.parse_args()
 
 
 def main():
+    # The console prints a few unicode glyphs (▶ ✓ →); make stdout robust on
+    # legacy code-page terminals so a print never crashes the server.
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
     args = parse_args()
     patterns = PatternManager(kind=args.pattern, center=tuple(args.center), param=args.param)
     server = MqttCentralServer(
@@ -287,6 +332,7 @@ def main():
         patterns=patterns,
         log_path=args.log_path,
         enable_cli=not args.no_cli,
+        calibration_path=args.calibration,
     )
     try:
         asyncio.run(server.run())

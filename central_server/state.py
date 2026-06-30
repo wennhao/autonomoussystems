@@ -4,17 +4,17 @@ Three tightly-coupled concerns that were previously split across models.py,
 state_store.py and camera_input.py:
 
 - `Pose` / `RobotState` — the data the whole pipeline passes around.
-- `StateStore` — the in-memory record of where each robot was last seen, with a
-  0.5 s "lost" threshold.
+- `StateStore` — the in-memory record of where each robot was last seen.
 - `handle_camera_frame` — turn one decoded camera frame (a dict) into `Pose`
   updates in the store. This is the pipeline's entry step.
+
+Robots do not expire: once a robot is seen it stays in the store (and stays
+"active") until the process restarts. There is no time-based lost-detection, so
+the frame `timestamp` is not required and is ignored if present.
 """
 
 from dataclasses import dataclass
 from typing import Optional
-
-
-LOST_AFTER = 0.5  # seconds; a robot not seen within this window is marked lost
 
 
 @dataclass
@@ -29,41 +29,36 @@ class Pose:
 class RobotState:
     robot_id: int
     pose: Pose
-    last_seen: float
-    lost: bool = False
 
 
 class StateStore:
     def __init__(self):
         self.robots: dict[int, RobotState] = {}
 
-    def update(self, robot_id: int, pose: Pose, timestamp: float) -> None:
-        self.robots[robot_id] = RobotState(robot_id, pose, timestamp)
+    def update(self, robot_id: int, pose: Pose) -> None:
+        self.robots[robot_id] = RobotState(robot_id, pose)
 
     def get(self, robot_id: int) -> Optional[RobotState]:
         return self.robots.get(robot_id)
 
-    def all_active(self, now: float) -> list[RobotState]:
-        active = []
-
-        for robot in self.robots.values():
-            if now - robot.last_seen < LOST_AFTER:
-                active.append(robot)
-                robot.lost = False
-            else:
-                robot.lost = True
-        return active
+    def all_active(self) -> list[RobotState]:
+        """Every robot the store has ever seen. Robots never expire."""
+        return list(self.robots.values())
 
 
 def handle_camera_frame(store: StateStore, frame: dict) -> None:
-    frame_time = frame["timestamp"]
-
+    # A missing/garbled `robots` list raises to the caller (the whole frame is
+    # bad). A single malformed *entry*, though, is skipped so one glitchy
+    # detection can't blank every other robot's pose update for this frame.
     for robot in frame["robots"]:
-        pose = Pose(
-            x=robot["x"],
-            y=robot["y"],
-            theta=robot["theta"],
-            confidence=robot.get("confidence"),
-        )
-        robot_id = robot["robot_id"]
-        store.update(robot_id, pose, frame_time)
+        try:
+            robot_id = robot["robot_id"]
+            pose = Pose(
+                x=robot["x"],
+                y=robot["y"],
+                theta=robot["theta"],
+                confidence=robot.get("confidence"),
+            )
+        except (KeyError, TypeError):
+            continue
+        store.update(robot_id, pose)

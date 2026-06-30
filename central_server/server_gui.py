@@ -10,16 +10,33 @@ exactly as the existing CLI does from its executor thread.
 
 import argparse
 import asyncio
+import math
 import threading
-import time
 import tkinter as tk
 from tkinter import ttk
 
 from patterns import PatternManager
 from server import MqttCentralServer
+from status_snapshot import build_status
 
 
 REFRESH_MS = 200  # robot table / status refresh interval
+
+# Robot dot colour by movement state (shared meaning with the CLI dashboard).
+_STATE_FILL = {
+    "arrived": "#2e7d32",   # green
+    "move": "#1565c0",      # blue
+    "deferred": "#e08a00",  # amber
+    "paused": "#888888",    # grey
+    "idle": "#888888",
+}
+ARENA_W, ARENA_H = 460, 320   # default canvas size (px)
+
+# Health-check level → text colour (matches the CLI dashboard's palette).
+_HEALTH_FG = {"pass": "#2e7d32", "warn": "#e08a00", "fail": "#c62828",
+              "unknown": "#888888"}
+_HEALTH_LABEL = {"camera": "camera feed", "calibration": "arena calib",
+                 "expected": "robots seen", "converging": "converging"}
 
 
 class ServerThread(threading.Thread):
@@ -46,11 +63,42 @@ class ServerGui:
         self.root.title("Swarm Central Server")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+        self._apply_style()
+        self.root.minsize(580, 760)
+        self._build_header()
         self._build_controls()
+        self._build_arena()
+        self._build_health()
         self._build_table()
         self._build_statusbar()
 
     # ── layout ──────────────────────────────────────────────────────────────
+
+    def _apply_style(self):
+        """Light polish that works on any Tk theme: taller rows, bold headings."""
+        style = ttk.Style(self.root)
+        try:
+            style.configure("Treeview", rowheight=22)
+            style.configure("Treeview.Heading", font=("TkDefaultFont", 9, "bold"))
+        except tk.TclError:
+            pass
+
+    def _build_header(self):
+        """Top strip: camera / publisher / calibration / publishing / robot tally."""
+        bar = tk.Frame(self.root)
+        bar.pack(fill="x", padx=8, pady=(8, 0))
+        self.hdr_camera = tk.Label(bar, text="camera …")
+        self.hdr_proc = tk.Label(bar, text="publisher: …")
+        self.hdr_calib = tk.Label(bar, text="calib …")
+        self.hdr_pub = tk.Label(bar, text="publishing")
+        self.hdr_robots = tk.Label(bar, text="0 robots")
+        widgets = (self.hdr_camera, self.hdr_proc, self.hdr_calib,
+                   self.hdr_pub, self.hdr_robots)
+        for i, widget in enumerate(widgets):
+            widget.pack(side="left")
+            if i < len(widgets) - 1:
+                ttk.Separator(bar, orient="vertical").pack(
+                    side="left", fill="y", padx=8)
 
     def _build_controls(self):
         frame = ttk.LabelFrame(self.root, text="formation")
@@ -84,19 +132,51 @@ class ServerGui:
         ttk.Button(actions, text="HALT all", command=self._halt).pack(
             side="left", padx=8)
 
+    def _build_arena(self):
+        frame = ttk.LabelFrame(self.root, text="arena (top-down, metres)")
+        frame.pack(fill="both", expand=True, padx=8, pady=4)
+        self.canvas = tk.Canvas(frame, width=ARENA_W, height=ARENA_H, bg="white",
+                                highlightthickness=1, highlightbackground="#cccccc")
+        self.canvas.pack(fill="both", expand=True, padx=4, pady=4)
+
+    def _build_health(self):
+        """A row of the four health checks, coloured by pass / warn / fail."""
+        frame = ttk.LabelFrame(self.root, text="health")
+        frame.pack(fill="x", padx=8, pady=4)
+        self.health_labels = {}
+        for i, key in enumerate(("camera", "calibration", "expected", "converging")):
+            lab = tk.Label(frame, text=f"{_HEALTH_LABEL[key]}: …", anchor="w")
+            lab.grid(row=0, column=i, sticky="w", padx=8, pady=4)
+            frame.grid_columnconfigure(i, weight=1)
+            self.health_labels[key] = lab
+
     def _build_table(self):
-        columns = ("robot", "slot", "x", "y", "theta", "lost")
+        columns = ("robot", "slot", "x", "y", "theta", "dist", "eta", "conf", "state")
         self.tree = ttk.Treeview(self.root, columns=columns, show="headings",
-                                 height=8)
+                                 height=6)
+        widths = {"state": 84, "robot": 48, "slot": 44, "eta": 56, "conf": 48}
         for col in columns:
             self.tree.heading(col, text=col)
-            self.tree.column(col, width=70, anchor="center")
-        self.tree.pack(fill="both", expand=True, padx=8, pady=4)
+            self.tree.column(col, width=widths.get(col, 60), anchor="center")
+        # Colour each row by movement state (same palette as the arena dots).
+        for state, color in _STATE_FILL.items():
+            self.tree.tag_configure(state, foreground=color)
+        self.tree.pack(fill="x", padx=8, pady=4)
 
     def _build_statusbar(self):
         self.status_var = tk.StringVar(value="starting…")
         ttk.Label(self.root, textvariable=self.status_var, relief="sunken",
                   anchor="w").pack(fill="x", side="bottom")
+        # A separate, persistent line for one-off action/error feedback (halt,
+        # invalid pattern) so the ~5/sec refresh doesn't immediately wipe it.
+        self.msg_var = tk.StringVar(value="")
+        self.msg_label = tk.Label(self.root, textvariable=self.msg_var,
+                                  anchor="w", fg="#555555")
+        self.msg_label.pack(fill="x", side="bottom", padx=8)
+
+    def _message(self, text, color="#555555"):
+        self.msg_var.set(text)
+        self.msg_label.config(fg=color)
 
     # ── actions ─────────────────────────────────────────────────────────────
 
@@ -104,18 +184,20 @@ class ServerGui:
         try:
             param = float(self.param_var.get())
             center = (float(self.cx_var.get()), float(self.cy_var.get()))
-        except ValueError:
-            self.status_var.set("invalid param/centre (must be numbers)")
+            self.server.patterns.set(kind=self.kind_var.get(), center=center,
+                                     param=param)
+        except ValueError as error:
+            # Bad number or a non-positive size (PatternManager rejects param <= 0).
+            self._message(f"invalid pattern: {error}", "#c62828")
             return
-        self.server.patterns.set(kind=self.kind_var.get(), center=center,
-                                 param=param)
+        self._message(f"pattern → {self.kind_var.get()}  param={param}  centre={center}")
 
     def _toggle_publishing(self):
         self.server.publishing = not self.server.publishing
 
     def _halt(self):
         count = self.server.halt_all()
-        self.status_var.set(f"halt broadcast to {count} active robot(s)")
+        self._message(f"HALT broadcast to {count} active robot(s)", "#c62828")
 
     # ── refresh loop ────────────────────────────────────────────────────────
 
@@ -125,27 +207,151 @@ class ServerGui:
             self.root.after(REFRESH_MS, self._refresh)
             return
 
-        now = time.time()
-        active = self.server.store.all_active(now)
+        status = build_status(self.server)
+        robots = sorted(status["robots"], key=lambda r: r["id"])
+
+        self._update_header(status, robots)
+        self._update_health(status)
 
         self.tree.delete(*self.tree.get_children())
-        for robot in active:
-            slot = self.server.last_assignments.get(robot.robot_id, "-")
-            self.tree.insert("", "end", values=(
-                robot.robot_id, slot,
-                f"{robot.pose.x:.2f}", f"{robot.pose.y:.2f}",
-                f"{robot.pose.theta:.2f}", robot.lost))
+        for r in robots:
+            slot = "-" if r["slot_index"] is None else r["slot_index"]
+            dist = "-" if r["distance"] is None else f"{r['distance']:.2f}"
+            eta = "-" if r["eta"] is None else f"{r['eta']:.1f}s"
+            conf = "-" if r["confidence"] is None else f"{r['confidence']:.2f}"
+            self.tree.insert("", "end", tags=(r["state"],), values=(
+                r["id"], slot, f"{r['x']:.2f}", f"{r['y']:.2f}",
+                f"{r['theta']:.2f}", dist, eta, conf, r["state"]))
 
-        patterns = self.server.patterns
-        pub = "publishing" if self.server.publishing else "PAUSED"
+        try:
+            self._draw_arena(status, robots)
+        except Exception as error:  # never let a draw glitch kill the refresh loop
+            self.canvas.delete("all")
+            self.canvas.create_text(8, 8, anchor="nw", fill="red",
+                                    text=f"arena draw error: {error}")
+
+        p = status["pattern"]
+        pub = "publishing" if status["publishing"] else "PAUSED"
         self.pub_btn.config(
-            text="resume publishing" if not self.server.publishing
+            text="resume publishing" if not status["publishing"]
             else "pause publishing")
         self.status_var.set(
-            f"{patterns.kind} param={patterns.param} centre={patterns.center} "
-            f"| {pub} | {len(active)} active")
+            f"{p['kind']}  param={p['param']}  centre={p['center']}  |  {pub}")
 
         self.root.after(REFRESH_MS, self._refresh)
+
+    def _update_header(self, status, robots):
+        cam = status["camera"]
+        cam_ok = cam["connected"]
+        self.hdr_camera.config(
+            text=f"{'●' if cam_ok else '○'} camera  {cam['fps']:.1f} fps",
+            fg="#2e7d32" if cam_ok else "#c62828")
+
+        proc = cam["process"]["state"]
+        self.hdr_proc.config(text=f"publisher: {proc}",
+                             fg="#2e7d32" if proc == "running" else "#888888")
+
+        cal_ok = status["calibration"]["calibrated"]
+        self.hdr_calib.config(
+            text=f"{'●' if cal_ok else '○'} {'calibrated' if cal_ok else 'not calibrated'}",
+            fg="#2e7d32" if cal_ok else "#c62828")
+
+        pub = status["publishing"]
+        self.hdr_pub.config(text="publishing" if pub else "paused",
+                            fg="#2e7d32" if pub else "#e08a00")
+
+        arrived = sum(1 for r in robots if r["state"] == "arrived")
+        moving = sum(1 for r in robots if r["state"] == "move")
+        held = sum(1 for r in robots if r["state"] == "deferred")
+        self.hdr_robots.config(
+            text=f"{len(robots)} robots · {arrived} arrived · {moving} moving · {held} held",
+            fg="#333333")
+
+    def _update_health(self, status):
+        for key, lab in self.health_labels.items():
+            level, detail = status["health"][key]
+            lab.config(text=f"{_HEALTH_LABEL[key]}: {detail}",
+                       fg=_HEALTH_FG.get(level, "#000000"))
+
+    # ── arena drawing ───────────────────────────────────────────────────────
+
+    def _draw_arena(self, status, robots):
+        c = self.canvas
+        c.delete("all")
+        cw = c.winfo_width()
+        ch = c.winfo_height()
+        if cw < 10:
+            cw = ARENA_W
+        if ch < 10:
+            ch = ARENA_H
+
+        slots = self.server.patterns.slots(len(robots)) if robots else []
+        arena = status["calibration"].get("arena_size") or [1.0, 1.0]
+        ax = arena[0] if len(arena) >= 1 else 1.0
+        ay = arena[1] if len(arena) >= 2 else 1.0
+
+        # World bounds = arena rectangle expanded to include every robot/slot.
+        xs = [0.0, ax] + [r["x"] for r in robots] + [s[0] for s in slots]
+        ys = [0.0, ay] + [r["y"] for r in robots] + [s[1] for s in slots]
+        margin = 0.1
+        wx0, wx1 = min(xs) - margin, max(xs) + margin
+        wy0, wy1 = min(ys) - margin, max(ys) + margin
+        ww = max(wx1 - wx0, 1e-6)
+        wh = max(wy1 - wy0, 1e-6)
+
+        pad = 14
+        scale = min((cw - 2 * pad) / ww, (ch - 2 * pad) / wh)
+        ox = (cw - ww * scale) / 2
+        oy = (ch - wh * scale) / 2
+
+        def to_px(x, y):
+            return ox + (x - wx0) * scale, ch - oy - (y - wy0) * scale  # flip y up
+
+        # arena rectangle + 0.2 m grid
+        gx0, gy0 = to_px(0, 0)
+        gx1, gy1 = to_px(ax, ay)
+        c.create_rectangle(gx0, gy0, gx1, gy1, outline="#dddddd")
+        step = 0.2
+        n = 1
+        while step * n < ax:
+            x, _ = to_px(step * n, 0)
+            c.create_line(x, gy0, x, gy1, fill="#f0f0f0")
+            n += 1
+        n = 1
+        while step * n < ay:
+            _, y = to_px(0, step * n)
+            c.create_line(gx0, y, gx1, y, fill="#f0f0f0")
+            n += 1
+
+        # target slots (rings, numbered)
+        r_slot = max(0.05 * scale, 5)
+        for i, (sx, sy) in enumerate(slots):
+            px, py = to_px(sx, sy)
+            c.create_oval(px - r_slot, py - r_slot, px + r_slot, py + r_slot,
+                          outline="#1565c0", dash=(2, 2))
+            c.create_text(px, py - r_slot - 6, text=str(i), fill="#1565c0",
+                          font=("TkDefaultFont", 8))
+
+        # robots (dot + heading arrow + dashed line to assigned slot)
+        for r in robots:
+            px, py = to_px(r["x"], r["y"])
+            if r["slot_xy"] is not None:
+                sx, sy = to_px(*r["slot_xy"])
+                c.create_line(px, py, sx, sy, fill="#bbbbbb", dash=(3, 2))
+            fill = _STATE_FILL.get(r["state"], "#888888")
+            rr = 7
+            c.create_oval(px - rr, py - rr, px + rr, py + rr, fill=fill, outline="")
+            hx = px + math.cos(r["theta"]) * 16
+            hy = py - math.sin(r["theta"]) * 16
+            c.create_line(px, py, hx, hy, fill="black", width=2, arrow="last")
+            c.create_text(px + rr + 8, py, text=str(r["id"]),
+                          font=("TkDefaultFont", 9, "bold"))
+
+        if not robots:
+            c.create_text(cw / 2, ch / 2, text="no robots detected", fill="#999999")
+        c.create_text(8, ch - 8, anchor="sw", fill="#777777",
+                      font=("TkDefaultFont", 8),
+                      text="dot = robot   ring = target slot   arrow = heading")
 
     # ── lifecycle ───────────────────────────────────────────────────────────
 
@@ -172,6 +378,8 @@ def parse_args():
                         help="pattern size: spacing (line) / radius (circle) / side (triangle)")
     parser.add_argument("--log-path", default="logs/central_server.jsonl",
                         help="JSON-lines log output path")
+    parser.add_argument("--calibration", default="camera/arena_calibration.json",
+                        help="arena calibration file (its arena_size scales the canvas)")
     return parser.parse_args()
 
 
@@ -184,6 +392,7 @@ def main():
         patterns=patterns,
         log_path=args.log_path,
         enable_cli=False,  # the GUI is the operator interface
+        calibration_path=args.calibration,
     )
     ServerGui(server).run()
 

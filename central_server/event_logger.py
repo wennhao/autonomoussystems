@@ -40,7 +40,6 @@ class EventLogger:
                     "x": robot.pose.x,
                     "y": robot.pose.y,
                     "theta": robot.pose.theta,
-                    "lost": robot.lost,
                 }
                 for robot in robots
             },

@@ -1,14 +1,19 @@
 # MQTT protocol
 
+This is the wire contract between the server and the camera/robot/Unity teams.
+Don't change it unilaterally — it's a shared agreement.
+
 Broker for local testing: `localhost:1883`. For integration, use the IP of the
 machine running the broker.
 
-## What changed
+## Summary
 
-Robot commands are now **relative moves** (`turn` + `distance`) instead of an
-absolute `goto {x, y}`. The robots don't know where they are, so the server uses
-the camera's heading to compute the move in the robot's own frame. The camera
-message is unchanged.
+Robot commands are **relative moves** (`turn` + `distance`), not an absolute
+`goto {x, y}`. The robots don't know where they are, so the server uses the
+camera's heading to compute each move in the robot's own body frame. Both turn
+sign and units are load-bearing — see
+[`tests/05_integration_checklist.md`](tests/05_integration_checklist.md) before
+wiring a real camera, real robots, or Unity to this.
 
 ## Topics
 
@@ -23,7 +28,6 @@ One message per frame:
 
 ```json
 {
-  "timestamp": 1779207217.077376,
   "frame_id": 1,
   "robots": [
     { "robot_id": 1, "x": 0.10, "y": 0.20, "theta": 0.00, "confidence": 0.95 }
@@ -33,6 +37,8 @@ One message per frame:
 
 - `x`, `y` in metres; `theta` in radians, CCW from +x.
 - `confidence` optional. Missing robots are omitted from `robots`.
+- `timestamp` (float, seconds since epoch) is accepted but ignored — robots
+  never expire, so liveness no longer depends on the frame clock.
 
 ## Server → robot
 
@@ -62,8 +68,9 @@ One message per robot:
 mosquitto -v                                                # broker
 python3 server.py --host localhost --port 1883             # server
 mosquitto_sub -h localhost -t swarm/robots/1/commands       # watch output
-mosquitto_pub -h localhost -t swarm/camera/frames -m '{"timestamp":'"$(date +%s)"'.0,"frame_id":1,"robots":[{"robot_id":1,"x":0.10,"y":0.20,"theta":0.00,"confidence":0.95}]}'
+mosquitto_pub -h localhost -t swarm/camera/frames -m '{"frame_id":1,"robots":[{"robot_id":1,"x":0.10,"y":0.20,"theta":0.00,"confidence":0.95}]}'
 ```
 
-`timestamp` must be current — the server drops robots whose frames are older than
-0.5 s as lost, so use `$(date +%s)` rather than a hardcoded value.
+No timestamp needed — robots never expire, so any frame is accepted as-is.
+(On Windows PowerShell, pipe the JSON to `mosquitto_pub -s` instead of using
+`-m`, which strips the double quotes from native-exe arguments.)

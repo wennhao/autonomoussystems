@@ -2,7 +2,7 @@ import argparse
 import time
 
 from assignment import assign_hungarian
-from path_planning import arbitrate, encode_move, plan_straight_paths
+from path_planning import SLOT_TOLERANCE, arbitrate, encode_move, plan_straight_paths
 from patterns import PatternManager
 from state import StateStore, handle_camera_frame
 
@@ -38,7 +38,7 @@ if __name__ == "__main__":
 
     handle_camera_frame(store, fake_frame_2)
 
-    active_robots = store.all_active(now + 0.10)
+    active_robots = store.all_active()
     slots = patterns.slots(len(active_robots))
     assignments = assign_hungarian(active_robots, slots)
     paths = plan_straight_paths(active_robots, slots, assignments)
@@ -53,4 +53,8 @@ if __name__ == "__main__":
     poses = {r.robot_id: r.pose for r in active_robots}
     for robot_id, waypoints in approved.items():
         turn, distance = encode_move(poses[robot_id], waypoints[0])
+        # Mirror the live server: a robot already within tolerance gets no move.
+        if distance <= SLOT_TOLERANCE:
+            print(f"robot {robot_id} -> arrived (within {SLOT_TOLERANCE} m, no move)")
+            continue
         print(f"robot {robot_id} -> move turn={turn:.4f} distance={distance:.4f}")
