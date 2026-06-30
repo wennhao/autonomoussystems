@@ -7,10 +7,11 @@ import cv2
 import numpy as np
 
 
-def _init_aruco_detector(dict_id: int):
+def _init_aruco_detector(dict_id: int, params=None):
     aruco_dict = cv2.aruco.getPredefinedDictionary(dict_id)
     if hasattr(cv2.aruco, "ArucoDetector"):
-        params = cv2.aruco.DetectorParameters()
+        if params is None:
+            params = cv2.aruco.DetectorParameters()
         return cv2.aruco.ArucoDetector(aruco_dict, params)
 
     # Fallback for OpenCV < 4.7
@@ -22,7 +23,8 @@ def _init_aruco_detector(dict_id: int):
         def detectMarkers(self, frame):
             return cv2.aruco.detectMarkers(frame, self._d, parameters=self._p)
 
-    return _LegacyDetector(aruco_dict, cv2.aruco.DetectorParameters_create())
+    fallback_params = params if params is not None else cv2.aruco.DetectorParameters_create()
+    return _LegacyDetector(aruco_dict, fallback_params)
 
 
 def _detect_markers(frame: np.ndarray, detector) -> tuple:
@@ -49,6 +51,7 @@ def save_calibration(
     H: np.ndarray,
     corner_ids: list,
     arena_size: list,
+    corner_positions: Optional[dict] = None,
 ) -> None:
     data = {
         "H": H.tolist(),
@@ -56,6 +59,8 @@ def save_calibration(
         "arena_size": arena_size,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
+    if corner_positions is not None:
+        data["corner_positions"] = corner_positions
     with open(path, "w") as f:
         json.dump(data, f, indent=2)
     print(f"Calibration saved to {path}")
@@ -137,7 +142,10 @@ def run_calibration(
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("s"), ord("S")):
                 if H is not None:
-                    save_calibration(output_path, H, corner_ids, arena_size)
+                    save_calibration(
+                        output_path, H, corner_ids, arena_size,
+                        {str(k): v for k, v in id_to_pos.items()},
+                    )
                     break
                 else:
                     print("Cannot save — homography not ready yet.")

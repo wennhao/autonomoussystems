@@ -24,6 +24,10 @@ DEFAULT_MIN_DETECTIONS = 2
 DEFAULT_HOLD_FRAMES = 8
 DEFAULT_SMOOTHING = 0.45
 MAX_CONSECUTIVE_DROPOUTS = 30
+DEFAULT_MIN_MARKER_PX = 20
+DEFAULT_MIN_CONFIDENCE = 0.2
+DEFAULT_EMA_ALPHA = 0.4
+DEFAULT_MAX_REPROJ_ERROR = 0.03
 
 
 def apply_homography(H: np.ndarray, pt: np.ndarray) -> np.ndarray:
@@ -63,6 +67,33 @@ def compute_confidence(corners: np.ndarray, marker_size_m: float, H: np.ndarray)
 def smooth_angle(previous: float, current: float, alpha: float) -> float:
     delta = math.atan2(math.sin(current - previous), math.cos(current - previous))
     return previous + alpha * delta
+def _preprocess_frame(frame: np.ndarray, clahe) -> np.ndarray:
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    if clahe is not None:
+        gray = clahe.apply(gray)
+    return gray
+
+
+def _build_detector_params(min_marker_px: int, frame_w: float, frame_h: float):
+    if hasattr(cv2.aruco, "DetectorParameters"):
+        params = cv2.aruco.DetectorParameters()
+    else:
+        params = cv2.aruco.DetectorParameters_create()
+    # Sub-pixel corner refinement for improved pose accuracy
+    if hasattr(cv2.aruco, "CORNER_REFINE_SUBPIX"):
+        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    params.cornerRefinementWinSize = 5
+    params.cornerRefinementMaxIterations = 30
+    params.cornerRefinementMinAccuracy = 0.1
+    # Adaptive threshold windows — helps with varying lighting across the arena
+    params.adaptiveThreshWinSizeMin = 3
+    params.adaptiveThreshWinSizeMax = 23
+    params.adaptiveThreshWinSizeStep = 10
+    # Minimum marker size in pixels — controls working distance range
+    if frame_w > 0 and frame_h > 0:
+        max_dim = max(frame_w, frame_h)
+        params.minMarkerPerimeterRate = (4.0 * min_marker_px) / max_dim
+    return params
 
 
 class ArUcoCameraPublisher:
@@ -80,6 +111,11 @@ class ArUcoCameraPublisher:
         min_detections: int,
         hold_frames: int,
         smoothing: float,
+        min_marker_px: int = DEFAULT_MIN_MARKER_PX,
+        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+        ema_alpha: float = DEFAULT_EMA_ALPHA,
+        max_reproj_error: float = DEFAULT_MAX_REPROJ_ERROR,
+        use_clahe: bool = True,
     ):
         try:
             calibration = load_calibration(calibration_path)
@@ -92,6 +128,7 @@ class ArUcoCameraPublisher:
             raise SystemExit(1)
 
         self.H = calibration["H"]
+        self._corner_positions = calibration.get("corner_positions")
         self.marker_size = marker_size
         self.ref_id_threshold = ref_id_threshold
         self.robot_ids = robot_ids
@@ -104,17 +141,28 @@ class ArUcoCameraPublisher:
         self.detector_dict_name = dict_name
         self.frame_interval = 1.0 / fps
         self.frame_id = 0
+        self.min_confidence = min_confidence
+        self._ema_alpha = ema_alpha
+        self._ema_stale_seconds = 1.0
+        self._robot_ema: dict = {}
+        self._robot_last_seen: dict = {}
+        self._max_reproj_error = max_reproj_error
+        self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) if use_clahe else None
 
         dict_id = getattr(cv2.aruco, dict_name, None)
         if dict_id is None:
             print(f"Error: unknown ArUco dictionary '{dict_name}'")
             raise SystemExit(1)
-        self.detector = _init_aruco_detector(dict_id)
 
         self.cap = cv2.VideoCapture(source)
         if not self.cap.isOpened():
             print(f"Error: cannot open camera source '{source}'")
             raise SystemExit(1)
+
+        frame_w = self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+        frame_h = self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
+        detector_params = _build_detector_params(min_marker_px, frame_w, frame_h)
+        self.detector = _init_aruco_detector(dict_id, detector_params)
 
         self.mqtt_client = self._create_mqtt_client(broker, port)
 
@@ -146,21 +194,35 @@ class ArUcoCameraPublisher:
         return ref_corners, ref_ids, robot_corners, robot_ids
 
     def _compute_robot_poses(self, robot_corners: list, robot_ids: list) -> list:
-        seen_ids = set()
-        poses = []
+        # Group by ID, keep the highest-confidence detection per robot
+        best: dict = {}
         for corners_entry, robot_id in zip(robot_corners, robot_ids):
-            if robot_id in seen_ids:
-                print(f"Warning: duplicate marker ID {robot_id} in frame — using first occurrence")
-                continue
-            seen_ids.add(robot_id)
-
             corners_2d = corners_entry[0]  # shape (4, 2)
             try:
-                x, y, theta = compute_arena_pose(corners_2d, self.H)
                 confidence = compute_confidence(corners_2d, self.marker_size, self.H)
+            except ValueError:
+                confidence = 0.0
+            if robot_id not in best or confidence > best[robot_id][1]:
+                best[robot_id] = (corners_2d, confidence)
+
+        poses = []
+        for robot_id, (corners_2d, confidence) in best.items():
+            # Skip low-confidence detections (correlates with distance and occlusion)
+            if confidence < self.min_confidence:
+                print(
+                    f"Robot {robot_id} skipped "
+                    f"(confidence {confidence:.2f} < {self.min_confidence:.2f})"
+                )
+                continue
+
+            try:
+                x, y, theta = compute_arena_pose(corners_2d, self.H)
             except ValueError as e:
                 print(f"Warning: skipping robot {robot_id} — {e}")
                 continue
+
+            # EMA temporal smoothing
+            x, y, theta = self._ema_update(robot_id, x, y, theta)
 
             poses.append({
                 "robot_id": int(robot_id),
@@ -208,6 +270,54 @@ class ArUcoCameraPublisher:
                 continue
             stable.append(self.last_poses[robot_id])
         return stable
+        
+    def _ema_update(self, robot_id: int, x: float, y: float, theta: float) -> tuple:
+        now = time.monotonic()
+        state = self._robot_ema.get(robot_id)
+        last_seen = self._robot_last_seen.get(robot_id, 0.0)
+
+        if state is not None and (now - last_seen) > self._ema_stale_seconds:
+            state = None  # reset EMA after robot was absent longer than stale threshold
+
+        self._robot_last_seen[robot_id] = now
+
+        if state is None:
+            self._robot_ema[robot_id] = {
+                "x": x, "y": y,
+                "sin_t": math.sin(theta), "cos_t": math.cos(theta),
+            }
+            return x, y, theta
+
+        alpha = self._ema_alpha
+        x_s = alpha * x + (1.0 - alpha) * state["x"]
+        y_s = alpha * y + (1.0 - alpha) * state["y"]
+        sin_s = alpha * math.sin(theta) + (1.0 - alpha) * state["sin_t"]
+        cos_s = alpha * math.cos(theta) + (1.0 - alpha) * state["cos_t"]
+        theta_s = math.atan2(sin_s, cos_s)
+        self._robot_ema[robot_id] = {"x": x_s, "y": y_s, "sin_t": sin_s, "cos_t": cos_s}
+        return x_s, y_s, theta_s
+
+    def _check_reproj_error(self, ref_corners: list, ref_ids: list) -> None:
+        if self._corner_positions is None or not ref_ids:
+            return
+        errors = []
+        for corners_entry, ref_id in zip(ref_corners, ref_ids):
+            known = self._corner_positions.get(str(ref_id))
+            if known is None:
+                continue
+            pixel_center = corners_entry[0].mean(axis=0)
+            try:
+                arena_pos = apply_homography(self.H, pixel_center)
+            except ValueError:
+                continue
+            errors.append(math.hypot(arena_pos[0] - known[0], arena_pos[1] - known[1]))
+        if errors:
+            mean_err = sum(errors) / len(errors)
+            if mean_err > self._max_reproj_error:
+                print(
+                    f"Warning: calibration reprojection error {mean_err:.4f} m "
+                    f"(threshold {self._max_reproj_error} m) — consider re-calibrating."
+                )
 
     def _publish_frame(self, poses: list) -> None:
         self.frame_id += 1
@@ -230,6 +340,10 @@ class ArUcoCameraPublisher:
             f"Filtering: min detections={self.min_detections}, "
             f"hold frames={self.hold_frames}, smoothing={self.smoothing}"
         )
+        if self._corner_positions:
+            print(f"Reprojection monitoring active (threshold: {self._max_reproj_error} m).")
+        else:
+            print("Note: re-run arena_calibration.py to enable reprojection monitoring.")
         dropouts = 0
         try:
             while True:
@@ -244,8 +358,10 @@ class ArUcoCameraPublisher:
                     continue
                 dropouts = 0
 
-                corners, ids = _detect_markers(frame, self.detector)
-                _, _, robot_corners, robot_ids = self._separate_markers(corners, ids)
+                gray = _preprocess_frame(frame, self._clahe)
+                corners, ids = _detect_markers(gray, self.detector)
+                ref_corners, ref_ids, robot_corners, robot_ids = self._separate_markers(corners, ids)
+                self._check_reproj_error(ref_corners, ref_ids)
                 raw_poses = self._compute_robot_poses(robot_corners, robot_ids)
                 poses = self._stabilize_robot_poses(raw_poses)
                 self._publish_frame(poses)
@@ -307,6 +423,35 @@ def main():
         "--smoothing", default=DEFAULT_SMOOTHING, type=float,
         help="Pose smoothing alpha from 0.0 to 1.0; lower is smoother",
     )
+    parser.add_argument(
+        "--min-marker-px", default=DEFAULT_MIN_MARKER_PX, type=int,
+        help=(
+            "Minimum marker side length in pixels. Markers appearing smaller are ignored. "
+            "Raise this to reject detections from too far away. Default: %(default)s"
+        ),
+    )
+    parser.add_argument(
+        "--min-confidence", default=DEFAULT_MIN_CONFIDENCE, type=float,
+        help=(
+            "Minimum detection confidence [0-1]. Poses below this are discarded. "
+            "Correlated with distance and occlusion. Default: %(default)s"
+        ),
+    )
+    parser.add_argument(
+        "--ema-alpha", default=DEFAULT_EMA_ALPHA, type=float,
+        help=(
+            "EMA smoothing factor for robot poses [0-1]. "
+            "Lower = smoother but more lag. 1.0 = no smoothing. Default: %(default)s"
+        ),
+    )
+    parser.add_argument(
+        "--max-reproj-error", default=DEFAULT_MAX_REPROJ_ERROR, type=float,
+        help="Max reference marker reprojection error in metres before a warning is logged. Default: %(default)s",
+    )
+    parser.add_argument(
+        "--no-clahe", action="store_true",
+        help="Disable CLAHE contrast enhancement (on by default; disable for already well-lit arenas).",
+    )
     args = parser.parse_args()
 
     dict_attr = getattr(cv2.aruco, args.dict, None)
@@ -329,6 +474,11 @@ def main():
         min_detections=args.min_detections,
         hold_frames=args.hold_frames,
         smoothing=args.smoothing,
+        min_marker_px=args.min_marker_px,
+        min_confidence=args.min_confidence,
+        ema_alpha=args.ema_alpha,
+        max_reproj_error=args.max_reproj_error,
+        use_clahe=not args.no_clahe,
     )
     publisher.run()
 
