@@ -11,11 +11,11 @@ import paho.mqtt.client as mqtt
 
 from arena_calibration import _init_aruco_detector, _detect_markers, load_calibration
 
-
 CAMERA_TOPIC = "swarm/camera/frames"
 DEFAULT_BROKER = "localhost"
 DEFAULT_PORT = 1883
-DEFAULT_FPS = 30.0
+DEFAULT_FPS = 10.0
+DEFAULT_LOG_INTERVAL = 2.0
 DEFAULT_MARKER_SIZE = 0.05
 DEFAULT_DICT = "DICT_4X4_250"
 DEFAULT_CALIBRATION = "arena_calibration.json"
@@ -25,7 +25,7 @@ DEFAULT_HOLD_FRAMES = 8
 DEFAULT_SMOOTHING = 0.45
 MAX_CONSECUTIVE_DROPOUTS = 30
 DEFAULT_MIN_MARKER_PX = 20
-DEFAULT_MIN_CONFIDENCE = 0.2
+DEFAULT_MIN_CONFIDENCE = 0.0
 DEFAULT_EMA_ALPHA = 0.4
 DEFAULT_MAX_REPROJ_ERROR = 0.03
 
@@ -67,6 +67,8 @@ def compute_confidence(corners: np.ndarray, marker_size_m: float, H: np.ndarray)
 def smooth_angle(previous: float, current: float, alpha: float) -> float:
     delta = math.atan2(math.sin(current - previous), math.cos(current - previous))
     return previous + alpha * delta
+
+
 def _preprocess_frame(frame: np.ndarray, clahe) -> np.ndarray:
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     if clahe is not None:
@@ -98,24 +100,25 @@ def _build_detector_params(min_marker_px: int, frame_w: float, frame_h: float):
 
 class ArUcoCameraPublisher:
     def __init__(
-        self,
-        source,
-        broker: str,
-        port: int,
-        fps: float,
-        marker_size: float,
-        calibration_path: str,
-        dict_name: str,
-        ref_id_threshold: int,
-        robot_ids: set[int] | None,
-        min_detections: int,
-        hold_frames: int,
-        smoothing: float,
-        min_marker_px: int = DEFAULT_MIN_MARKER_PX,
-        min_confidence: float = DEFAULT_MIN_CONFIDENCE,
-        ema_alpha: float = DEFAULT_EMA_ALPHA,
-        max_reproj_error: float = DEFAULT_MAX_REPROJ_ERROR,
-        use_clahe: bool = True,
+            self,
+            source,
+            broker: str,
+            port: int,
+            fps: float,
+            marker_size: float,
+            calibration_path: str,
+            dict_name: str,
+            ref_id_threshold: int,
+            robot_ids: set[int] | None,
+            min_detections: int,
+            hold_frames: int,
+            smoothing: float,
+            min_marker_px: int = DEFAULT_MIN_MARKER_PX,
+            min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+            ema_alpha: float = DEFAULT_EMA_ALPHA,
+            max_reproj_error: float = DEFAULT_MAX_REPROJ_ERROR,
+            use_clahe: bool = True,
+            log_interval: float = DEFAULT_LOG_INTERVAL,
     ):
         try:
             calibration = load_calibration(calibration_path)
@@ -141,12 +144,20 @@ class ArUcoCameraPublisher:
         self.detector_dict_name = dict_name
         self.frame_interval = 1.0 / fps
         self.frame_id = 0
+        self._log_interval = max(0.2, log_interval)
+        self._last_log_time = 0.0
+        self._last_log_signature = None
+        self._frames_since_log = 0
         self.min_confidence = min_confidence
         self._ema_alpha = ema_alpha
         self._ema_stale_seconds = 1.0
         self._robot_ema: dict = {}
         self._robot_last_seen: dict = {}
         self._max_reproj_error = max_reproj_error
+        self._last_reproj_error = None
+        self._last_low_confidence = {}
+        self._last_ignored_robot_ids = []
+        self._last_pose_errors = []
         self._clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)) if use_clahe else None
 
         dict_id = getattr(cv2.aruco, dict_name, None)
@@ -182,20 +193,25 @@ class ArUcoCameraPublisher:
     def _separate_markers(self, corners: list, ids: list) -> tuple:
         ref_corners, ref_ids = [], []
         robot_corners, robot_ids = [], []
+        ignored_robot_ids = []
         for c, i in zip(corners, ids):
             if i >= self.ref_id_threshold:
                 ref_corners.append(c)
                 ref_ids.append(i)
             elif self.robot_ids is not None and i not in self.robot_ids:
+                ignored_robot_ids.append(i)
                 continue
             else:
                 robot_corners.append(c)
                 robot_ids.append(i)
+        self._last_ignored_robot_ids = sorted(set(int(i) for i in ignored_robot_ids))
         return ref_corners, ref_ids, robot_corners, robot_ids
 
     def _compute_robot_poses(self, robot_corners: list, robot_ids: list) -> list:
         # Group by ID, keep the highest-confidence detection per robot
         best: dict = {}
+        self._last_low_confidence = {}
+        self._last_pose_errors = []
         for corners_entry, robot_id in zip(robot_corners, robot_ids):
             corners_2d = corners_entry[0]  # shape (4, 2)
             try:
@@ -209,16 +225,13 @@ class ArUcoCameraPublisher:
         for robot_id, (corners_2d, confidence) in best.items():
             # Skip low-confidence detections (correlates with distance and occlusion)
             if confidence < self.min_confidence:
-                print(
-                    f"Robot {robot_id} skipped "
-                    f"(confidence {confidence:.2f} < {self.min_confidence:.2f})"
-                )
+                self._last_low_confidence[int(robot_id)] = round(confidence, 3)
                 continue
 
             try:
                 x, y, theta = compute_arena_pose(corners_2d, self.H)
             except ValueError as e:
-                print(f"Warning: skipping robot {robot_id} — {e}")
+                self._last_pose_errors.append(f"{robot_id}: {e}")
                 continue
 
             # EMA temporal smoothing
@@ -260,7 +273,7 @@ class ArUcoCameraPublisher:
 
         stable = []
         for robot_id in sorted(candidate_ids):
-            last_seen = self.last_seen_frame.get(robot_id, -10**9)
+            last_seen = self.last_seen_frame.get(robot_id, -10 ** 9)
             if self.frame_id - last_seen > self.hold_frames:
                 self.last_poses.pop(robot_id, None)
                 self.last_seen_frame.pop(robot_id, None)
@@ -270,7 +283,7 @@ class ArUcoCameraPublisher:
                 continue
             stable.append(self.last_poses[robot_id])
         return stable
-        
+
     def _ema_update(self, robot_id: int, x: float, y: float, theta: float) -> tuple:
         now = time.monotonic()
         state = self._robot_ema.get(robot_id)
@@ -298,6 +311,7 @@ class ArUcoCameraPublisher:
         return x_s, y_s, theta_s
 
     def _check_reproj_error(self, ref_corners: list, ref_ids: list) -> None:
+        self._last_reproj_error = None
         if self._corner_positions is None or not ref_ids:
             return
         errors = []
@@ -313,11 +327,7 @@ class ArUcoCameraPublisher:
             errors.append(math.hypot(arena_pos[0] - known[0], arena_pos[1] - known[1]))
         if errors:
             mean_err = sum(errors) / len(errors)
-            if mean_err > self._max_reproj_error:
-                print(
-                    f"Warning: calibration reprojection error {mean_err:.4f} m "
-                    f"(threshold {self._max_reproj_error} m) — consider re-calibrating."
-                )
+            self._last_reproj_error = mean_err
 
     def _publish_frame(self, poses: list) -> None:
         self.frame_id += 1
@@ -327,6 +337,95 @@ class ArUcoCameraPublisher:
             "robots": poses,
         }
         self.mqtt_client.publish(CAMERA_TOPIC, json.dumps(payload))
+
+    def _log_summary(self, ids: list, ref_ids: list, robot_ids: list,
+                     raw_poses: list, poses: list) -> None:
+        self._frames_since_log += 1
+        now = time.monotonic()
+        seen_ids = sorted(ids)
+        seen_robots = sorted(set(int(i) for i in robot_ids))
+        raw_ids = sorted(p["robot_id"] for p in raw_poses)
+        published_ids = sorted(p["robot_id"] for p in poses)
+        held_ids = sorted(set(published_ids) - set(raw_ids))
+        low_conf = dict(sorted(self._last_low_confidence.items()))
+        ignored_ids = self._last_ignored_robot_ids
+        pending = {
+            rid: self.seen_streaks.get(rid, 0)
+            for rid in raw_ids
+            if rid not in published_ids and self.seen_streaks.get(rid, 0) < self.min_detections
+        }
+        missing_expected = []
+        if self.robot_ids is not None:
+            missing_expected = sorted(self.robot_ids - set(seen_robots))
+
+        reproj_bad = (
+            self._last_reproj_error is not None
+            and self._last_reproj_error > self._max_reproj_error
+        )
+        signature = (
+            tuple(seen_ids),
+            tuple(published_ids),
+            tuple(held_ids),
+            tuple(low_conf.items()),
+            tuple(ignored_ids),
+            tuple(pending.items()),
+            tuple(missing_expected),
+            reproj_bad,
+            tuple(self._last_pose_errors),
+        )
+        if (
+            signature == self._last_log_signature
+            and now - self._last_log_time < self._log_interval
+        ):
+            return
+
+        elapsed = max(now - self._last_log_time, 1e-6)
+        fps = self._frames_since_log / elapsed if self._last_log_time else 0.0
+        parts = [
+            f"camera f{self.frame_id}",
+            f"{fps:.1f}fps" if self._last_log_time else "start",
+            f"seen={seen_ids}",
+            f"refs={sorted(ref_ids)}",
+            f"robots_seen={seen_robots}",
+            f"published={published_ids}",
+        ]
+        if held_ids:
+            parts.append(f"held={held_ids}")
+        if pending:
+            parts.append(
+                "pending_min=" + ",".join(
+                    f"{rid}:{count}/{self.min_detections}"
+                    for rid, count in pending.items()
+                )
+            )
+        if low_conf:
+            parts.append(
+                "low_conf=" + ",".join(
+                    f"{rid}:{confidence:.2f}" for rid, confidence in low_conf.items()
+                )
+            )
+        if ignored_ids:
+            parts.append(f"ignored_by_robot_ids={ignored_ids}")
+        if missing_expected:
+            parts.append(f"missing_expected={missing_expected}")
+        if self._last_reproj_error is not None:
+            level = "WARN" if reproj_bad else "ok"
+            parts.append(f"reproj_{level}={self._last_reproj_error:.3f}m")
+        if self._last_pose_errors:
+            parts.append("pose_errors=" + " | ".join(self._last_pose_errors[:3]))
+        if poses:
+            pose_bits = " ".join(
+                f"{p['robot_id']}:({p['x']:.2f},{p['y']:.2f},th={p['theta']:.2f},c={p['confidence']:.2f})"
+                for p in poses[:5]
+            )
+            if len(poses) > 5:
+                pose_bits += f" +{len(poses) - 5} more"
+            parts.append(pose_bits)
+
+        print(" | ".join(parts))
+        self._last_log_time = now
+        self._last_log_signature = signature
+        self._frames_since_log = 0
 
     def run(self) -> None:
         print(f"Publishing to {CAMERA_TOPIC} — press Ctrl-C to stop.")
@@ -338,7 +437,8 @@ class ArUcoCameraPublisher:
             print(f"Publishing only robot IDs: {sorted(self.robot_ids)}")
         print(
             f"Filtering: min detections={self.min_detections}, "
-            f"hold frames={self.hold_frames}, smoothing={self.smoothing}"
+            f"hold frames={self.hold_frames}, smoothing={self.smoothing}; "
+            f"publish fps={1.0 / self.frame_interval:.1f}, log interval={self._log_interval:.1f}s"
         )
         if self._corner_positions:
             print(f"Reprojection monitoring active (threshold: {self._max_reproj_error} m).")
@@ -365,13 +465,7 @@ class ArUcoCameraPublisher:
                 raw_poses = self._compute_robot_poses(robot_corners, robot_ids)
                 poses = self._stabilize_robot_poses(raw_poses)
                 self._publish_frame(poses)
-
-                robot_id_list = [p["robot_id"] for p in poses]
-                raw_robot_id_list = [p["robot_id"] for p in raw_poses]
-                print(
-                    f"Frame {self.frame_id}: detected {ids} | "
-                    f"raw robots {raw_robot_id_list} | published robots {robot_id_list}"
-                )
+                self._log_summary(ids, ref_ids, robot_ids, raw_poses, poses)
 
                 elapsed = time.monotonic() - loop_start
                 sleep_time = self.frame_interval - elapsed
@@ -397,6 +491,10 @@ def main():
     parser.add_argument("--broker", default=DEFAULT_BROKER)
     parser.add_argument("--port", default=DEFAULT_PORT, type=int)
     parser.add_argument("--fps", default=DEFAULT_FPS, type=float)
+    parser.add_argument(
+        "--log-interval", default=DEFAULT_LOG_INTERVAL, type=float,
+        help="Seconds between camera diagnostic summaries when detection state is unchanged",
+    )
     parser.add_argument(
         "--marker-size", default=DEFAULT_MARKER_SIZE, type=float,
         help="Physical side length of robot markers in metres",
@@ -434,7 +532,7 @@ def main():
         "--min-confidence", default=DEFAULT_MIN_CONFIDENCE, type=float,
         help=(
             "Minimum detection confidence [0-1]. Poses below this are discarded. "
-            "Correlated with distance and occlusion. Default: %(default)s"
+            "Default 0.0 publishes every detected robot and keeps confidence in the log."
         ),
     )
     parser.add_argument(
@@ -479,6 +577,7 @@ def main():
         ema_alpha=args.ema_alpha,
         max_reproj_error=args.max_reproj_error,
         use_clahe=not args.no_clahe,
+        log_interval=args.log_interval,
     )
     publisher.run()
 

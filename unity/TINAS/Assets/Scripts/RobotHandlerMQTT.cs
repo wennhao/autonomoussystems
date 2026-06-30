@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 using UnityEngine.UI;
 using uPLibrary.Networking.M2Mqtt;
@@ -13,16 +14,33 @@ namespace M2MqttUnity.Examples
 {
     public class RobotHandlerMQTT : M2MqttUnityClient
     {
-        private const string setBrokerAddress = MainInfo.brokerAddress;
-        private const int setBrokerPort = MainInfo.brokerPort;
-
         public bool connected = false;
 
         private const string cameraTopic = "swarm/simulated/frames";
 
         private int messageID = 0;
-        private const int mqttMsgDelaySeconds = 5;
+        [SerializeField]
+        private float mqttMsgDelaySeconds = 0.2f;
         private float lastMsgSentTime = 0;
+
+        [Header("MQTT broker")]
+        [SerializeField]
+        private string brokerAddressOverride = MainInfo.brokerAddress;
+        [SerializeField]
+        private int brokerPortOverride = MainInfo.brokerPort;
+
+        [Header("Arena calibration")]
+        [SerializeField]
+        private float arenaWidthMeters = 1.0f;
+        [SerializeField]
+        private float arenaHeightMeters = 0.8f;
+        [SerializeField]
+        private Vector2 unityArenaMin = new Vector2(-40f, -40f);
+        [SerializeField]
+        private Vector2 unityArenaMax = new Vector2(40f, 40f);
+
+        private static float metersPerUnityX = 1f / 80f;
+        private static float metersPerUnityZ = 0.8f / 80f;
 
         [SerializeField]
         private RobotHandler robotHandler;
@@ -72,8 +90,9 @@ namespace M2MqttUnity.Examples
 
         protected override void Start()
         {
-            this.brokerAddress = setBrokerAddress;
-            this.brokerPort = setBrokerPort;
+            UpdateArenaScale();
+            this.brokerAddress = brokerAddressOverride;
+            this.brokerPort = brokerPortOverride;
             autoConnect = true;
 
             CameraLog(Logtype.Info, "Ready.");
@@ -138,23 +157,96 @@ namespace M2MqttUnity.Examples
         private void SendRobotInfo()
         {
             string robotInfo = "";
+            UpdateArenaScale();
 
             foreach (Robot robot in robotHandler.robots)
             {
                 Vector3 position = robot.gameObject.transform.position;
-                float rotation = robot.gameObject.transform.eulerAngles.y;
+                Vector2 arenaPosition = UnityToArenaMeters(position);
+                float heading = UnityYawToServerHeading(robot.gameObject.transform.eulerAngles.y);
 
                 // y is the robot's z position, since we need only the horizontal (XZ) plane's positions
-                robotInfo += $"{{\"robot_id\":{robot.id},\"x\":{position.x},\"y\":{position.z},\"theta\":{rotation}}},";
+                robotInfo += $"{{\"robot_id\":{robot.id},\"x\":{F(arenaPosition.x)},\"y\":{F(arenaPosition.y)},\"theta\":{F(heading)},\"confidence\":0.95}},";
             }
             
             if (robotInfo.Length > 0) robotInfo = robotInfo.Remove(robotInfo.Length - 1); // Remove final comma
 
-            string message = $"{{\"timestamp\":{lastMsgSentTime},\"message_id\":{messageID},\"robots\":[{robotInfo}]}}";
+            string message = $"{{\"timestamp\":{F(lastMsgSentTime)},\"message_id\":{messageID},\"source\":\"unity\",\"coordinate_frame\":\"arena_metres\",\"theta_units\":\"radians\",\"robots\":[{robotInfo}]}}";
 
             messageID++;
 
             SendCameraMessage(message);
+        }
+
+        private void UpdateArenaScale()
+        {
+            float unityWidth = Mathf.Max(0.0001f, unityArenaMax.x - unityArenaMin.x);
+            float unityDepth = Mathf.Max(0.0001f, unityArenaMax.y - unityArenaMin.y);
+            metersPerUnityX = Mathf.Max(0.0001f, arenaWidthMeters) / unityWidth;
+            metersPerUnityZ = Mathf.Max(0.0001f, arenaHeightMeters) / unityDepth;
+        }
+
+        private Vector2 UnityToArenaMeters(Vector3 position)
+        {
+            return new Vector2(
+                (position.x - unityArenaMin.x) * metersPerUnityX,
+                (position.z - unityArenaMin.y) * metersPerUnityZ
+            );
+        }
+
+        public static float UnityYawToServerHeading(float unityYawDegrees)
+        {
+            float yaw = unityYawDegrees * Mathf.Deg2Rad;
+            float forwardX = Mathf.Sin(yaw) * metersPerUnityX;
+            float forwardY = Mathf.Cos(yaw) * metersPerUnityZ;
+            return Mathf.Atan2(forwardY, forwardX);
+        }
+
+        public static float ServerTurnToUnityYaw(float serverTurnRadians)
+        {
+            return -serverTurnRadians;
+        }
+
+        public static float ServerTurnToUnityYaw(float serverTurnRadians, float currentUnityYawDegrees)
+        {
+            float currentHeading = UnityYawToServerHeading(currentUnityYawDegrees);
+            float targetHeading = WrapRadians(currentHeading + serverTurnRadians);
+            float targetUnityYaw = ServerHeadingToUnityYaw(targetHeading);
+            float currentUnityYaw = currentUnityYawDegrees * Mathf.Deg2Rad;
+            return WrapRadians(targetUnityYaw - currentUnityYaw);
+        }
+
+        public static float MetersToUnityDistance(float distanceMeters)
+        {
+            float averageMetersPerUnityUnit = Mathf.Max(0.0001f, (metersPerUnityX + metersPerUnityZ) * 0.5f);
+            return distanceMeters / averageMetersPerUnityUnit;
+        }
+
+        public static float MetersToUnityDistance(float distanceMeters, float unityYawDegrees)
+        {
+            float yaw = unityYawDegrees * Mathf.Deg2Rad;
+            float metersPerUnityAlongForward = Mathf.Sqrt(
+                Mathf.Pow(Mathf.Sin(yaw) * metersPerUnityX, 2f) +
+                Mathf.Pow(Mathf.Cos(yaw) * metersPerUnityZ, 2f)
+            );
+            return distanceMeters / Mathf.Max(0.0001f, metersPerUnityAlongForward);
+        }
+
+        private static float ServerHeadingToUnityYaw(float serverHeadingRadians)
+        {
+            float unityForwardX = Mathf.Cos(serverHeadingRadians) / metersPerUnityX;
+            float unityForwardZ = Mathf.Sin(serverHeadingRadians) / metersPerUnityZ;
+            return Mathf.Atan2(unityForwardX, unityForwardZ);
+        }
+
+        private static float WrapRadians(float radians)
+        {
+            return Mathf.Atan2(Mathf.Sin(radians), Mathf.Cos(radians));
+        }
+
+        private static string F(float value)
+        {
+            return value.ToString("0.####", CultureInfo.InvariantCulture);
         }
 
         private void SendCameraMessage(string message)

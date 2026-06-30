@@ -50,9 +50,13 @@ namespace M2MqttUnity.Examples
     /// </summary>
     public class RobotMQTT : M2MqttUnityClient
     {
-        private const string setBrokerAddress = MainInfo.brokerAddress;
-        private const int setBrokerPort = MainInfo.brokerPort;
         public bool connected = false;
+
+        [Header("MQTT broker")]
+        [SerializeField]
+        private string brokerAddressOverride = MainInfo.brokerAddress;
+        [SerializeField]
+        private int brokerPortOverride = MainInfo.brokerPort;
 
         private const string baseTopic = "swarm/robots/+/commands";
         private string robotTopic;
@@ -122,8 +126,8 @@ namespace M2MqttUnity.Examples
                 return;
             }
 
-            this.brokerAddress = setBrokerAddress;
-            this.brokerPort = setBrokerPort;
+            this.brokerAddress = brokerAddressOverride;
+            this.brokerPort = brokerPortOverride;
             autoConnect = true;
 
             robotTopic = baseTopic.Replace("+", robot.id.ToString());
