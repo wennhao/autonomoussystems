@@ -48,7 +48,11 @@ def encode_move(pose, waypoint):
 
 # ── collision arbitration ────────────────────────────────────────────────────
 
-SAFETY_MARGIN = 0.15   # metres; min allowed separation. Tune from test data.
+# metres; minimum separation used by the simple collision arbiter. The arena in
+# the staged Windows setup is often around 0.47 m square, so 0.15 m makes normal
+# four-robot formations permanently defer. Keep this close to the real robot body
+# clearance instead of a large fraction of the arena.
+SAFETY_MARGIN = 0.06
 ROBOT_SPEED = 0.2      # m/s; assumed constant travel speed.
 HORIZON = 2.0          # seconds to project ahead.
 TIME_STEP = 0.05       # seconds; sampling resolution for closest approach.

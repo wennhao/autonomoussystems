@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using M2MqttUnity.Examples;
 using UnityEngine;
 
 public class Robot : MonoBehaviour
@@ -29,7 +30,7 @@ public class Robot : MonoBehaviour
     {
         if (lastMessage != null && !halt)
         {
-            if (turn > turnThreshold)
+            if (Mathf.Abs(turn) > turnThreshold)
             {
                 Turn();
             } else if (distance > distanceThreshold)
@@ -87,8 +88,11 @@ public class Robot : MonoBehaviour
                 //     Debug.LogError("Move command does not have proper turn and/or distance values");
                 //     return;
                 // }
-                turn = lastMessage.turn;
-                distance = lastMessage.distance;
+                turn = RobotHandlerMQTT.ServerTurnToUnityYaw(lastMessage.turn, transform.eulerAngles.y);
+                distance = RobotHandlerMQTT.MetersToUnityDistance(
+                    lastMessage.distance,
+                    (transform.eulerAngles.y * Mathf.Deg2Rad + turn) * Mathf.Rad2Deg
+                );
                 break;
             case "halt":
                 Debug.Log($"[{id}] Halting.");
@@ -111,7 +115,7 @@ public class Robot : MonoBehaviour
         transform.Rotate(0f, step * Mathf.Rad2Deg, 0f);
         turn -= step;
 
-        if (turn <= turnThreshold) turn = 0;
+        if (Mathf.Abs(turn) <= turnThreshold) turn = 0;
     }
 
     private void Move()

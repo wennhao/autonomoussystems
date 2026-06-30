@@ -15,8 +15,10 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
+from assignment import assign_hungarian
+from path_planning import SAFETY_MARGIN
 from patterns import PatternManager
-from server import MqttCentralServer
+from server import DEFAULT_SIM_UNITY_BOUNDS, MqttCentralServer
 from status_snapshot import build_status
 
 
@@ -57,6 +59,8 @@ class ServerThread(threading.Thread):
 class ServerGui:
     def __init__(self, server):
         self.server = server
+        self.server.publishing = False
+        self._movement_armed = False
         self.thread = ServerThread(server)
 
         self.root = tk.Tk()
@@ -106,13 +110,13 @@ class ServerGui:
 
         self.kind_var = tk.StringVar(value=self.server.patterns.kind)
         for col, kind in enumerate(PatternManager.KINDS):
-            ttk.Radiobutton(frame, text=kind, value=kind, variable=self.kind_var,
-                            command=self._apply_pattern).grid(row=0, column=col,
-                                                              padx=4, pady=4)
+            ttk.Radiobutton(frame, text=kind, value=kind, variable=self.kind_var).grid(
+                row=0, column=col, padx=4, pady=4)
 
-        ttk.Label(frame, text="param").grid(row=1, column=0, sticky="e")
+        ttk.Label(frame, text="spacing / size").grid(row=1, column=0, sticky="e")
         self.param_var = tk.StringVar(value=str(self.server.patterns.param))
-        ttk.Entry(frame, textvariable=self.param_var, width=8).grid(row=1, column=1)
+        tk.Spinbox(frame, textvariable=self.param_var, width=8, from_=0.01,
+                   to=5.0, increment=0.01, format="%.2f").grid(row=1, column=1)
 
         cx, cy = self.server.patterns.center
         ttk.Label(frame, text="centre x / y").grid(row=1, column=2, sticky="e")
@@ -121,7 +125,7 @@ class ServerGui:
         ttk.Entry(frame, textvariable=self.cx_var, width=6).grid(row=1, column=3)
         ttk.Entry(frame, textvariable=self.cy_var, width=6).grid(row=1, column=4)
 
-        ttk.Button(frame, text="apply", command=self._apply_pattern).grid(
+        ttk.Button(frame, text="GO / move", command=self._go).grid(
             row=1, column=5, padx=4)
 
         actions = ttk.Frame(self.root)
@@ -180,22 +184,113 @@ class ServerGui:
 
     # ── actions ─────────────────────────────────────────────────────────────
 
-    def _apply_pattern(self):
+    def _read_pattern_inputs(self, show_error=True):
         try:
             param = float(self.param_var.get())
             center = (float(self.cx_var.get()), float(self.cy_var.get()))
-            self.server.patterns.set(kind=self.kind_var.get(), center=center,
-                                     param=param)
         except ValueError as error:
             # Bad number or a non-positive size (PatternManager rejects param <= 0).
+            if show_error:
+                self._message(f"invalid pattern: {error}", "#c62828")
+            return None
+        return self.kind_var.get(), center, param
+
+    def _preview(self):
+        pattern = self._read_pattern_inputs(show_error=False)
+        if pattern is None:
+            return [], {}
+
+        kind, center, param = pattern
+        active = sorted(self.server.store.all_active(), key=lambda r: r.robot_id)
+        if not active:
+            return [], {}
+
+        try:
+            preview_pattern = PatternManager(kind=kind, center=center, param=param)
+            slots = preview_pattern.slots(len(active))
+            return slots, assign_hungarian(active, slots)
+        except ValueError:
+            return [], {}
+
+    def _go(self):
+        pattern = self._read_pattern_inputs()
+        if pattern is None:
+            return
+
+        status = build_status(self.server)
+        robots = sorted(status["robots"], key=lambda r: r["id"])
+        if not robots:
+            self.server.publishing = False
+            self._movement_armed = False
+            self._message("GO blocked: no robots detected yet", "#c62828")
+            return
+
+        outside = self._robots_outside_arena(status, robots)
+        if outside:
+            self.server.publishing = False
+            self._movement_armed = False
+            ids = ", ".join(str(r["id"]) for r in outside)
+            self._message(
+                f"GO blocked: robot(s) outside arena [{ids}]. Recalibrate arena.",
+                "#c62828",
+            )
+            return
+
+        kind, center, param = pattern
+        preview_slots, _ = self._preview()
+        close_slots = self._close_preview_slots(preview_slots)
+        if close_slots:
+            self.server.publishing = False
+            self._movement_armed = False
+            pairs = ", ".join(f"{a}-{b}" for a, b in close_slots[:3])
+            self._message(
+                f"GO blocked: target slots too close [{pairs}]. Increase spacing / size.",
+                "#c62828",
+            )
+            return
+
+        try:
+            self.server.patterns.set(kind=kind, center=center, param=param)
+        except ValueError as error:
+            self.server.publishing = False
+            self._movement_armed = False
             self._message(f"invalid pattern: {error}", "#c62828")
             return
-        self._message(f"pattern → {self.kind_var.get()}  param={param}  centre={center}")
+
+        self._movement_armed = True
+        self.server.publishing = True
+        self._message(
+            f"GO: moving {len(robots)} robot(s) → {kind}  param={param}  centre={center}",
+            "#2e7d32",
+        )
+
+    def _robots_outside_arena(self, status, robots):
+        arena = status["calibration"].get("arena_size") or [1.0, 1.0]
+        ax = arena[0] if len(arena) >= 1 else 1.0
+        ay = arena[1] if len(arena) >= 2 else 1.0
+        return [
+            r for r in robots
+            if r["x"] < 0.0 or r["x"] > ax or r["y"] < 0.0 or r["y"] > ay
+        ]
+
+    def _close_preview_slots(self, slots):
+        close = []
+        for i, slot_a in enumerate(slots):
+            for j, slot_b in enumerate(slots[i + 1:], start=i + 1):
+                if math.dist(slot_a, slot_b) < SAFETY_MARGIN:
+                    close.append((i, j))
+        return close
 
     def _toggle_publishing(self):
+        if not self._movement_armed:
+            self.server.publishing = False
+            self._message("set formation and press GO / move before publishing", "#e08a00")
+            return
         self.server.publishing = not self.server.publishing
 
     def _halt(self):
+        self.server.publishing = False
+        self._movement_armed = False
         count = self.server.halt_all()
         self._message(f"HALT broadcast to {count} active robot(s)", "#c62828")
 
@@ -223,20 +318,37 @@ class ServerGui:
                 r["id"], slot, f"{r['x']:.2f}", f"{r['y']:.2f}",
                 f"{r['theta']:.2f}", dist, eta, conf, r["state"]))
 
+        preview_slots, preview_assignments = self._preview()
         try:
-            self._draw_arena(status, robots)
+            self._draw_arena(status, robots, preview_slots, preview_assignments)
         except Exception as error:  # never let a draw glitch kill the refresh loop
             self.canvas.delete("all")
             self.canvas.create_text(8, 8, anchor="nw", fill="red",
                                     text=f"arena draw error: {error}")
 
-        p = status["pattern"]
+        outside = self._robots_outside_arena(status, robots)
+        warning = ""
+        if outside:
+            ids = ", ".join(str(r["id"]) for r in outside)
+            warning = f"  |  WARNING: outside arena [{ids}] - recalibrate arena"
+        elif preview_slots:
+            close_slots = self._close_preview_slots(preview_slots)
+            if close_slots:
+                pairs = ", ".join(f"{a}-{b}" for a, b in close_slots[:3])
+                warning = f"  |  WARNING: target slots too close [{pairs}]"
+
+        preview_pattern = self._read_pattern_inputs(show_error=False)
+        if preview_pattern is None:
+            label = "preview invalid"
+        else:
+            kind, center, param = preview_pattern
+            label = f"preview {kind}  spacing/size={param}  centre={center}"
         pub = "publishing" if status["publishing"] else "PAUSED"
         self.pub_btn.config(
             text="resume publishing" if not status["publishing"]
-            else "pause publishing")
-        self.status_var.set(
-            f"{p['kind']}  param={p['param']}  centre={p['center']}  |  {pub}")
+            else "pause publishing",
+            state="normal" if self._movement_armed else "disabled")
+        self.status_var.set(f"{label}  |  {pub}{warning}")
 
         self.root.after(REFRESH_MS, self._refresh)
 
@@ -275,9 +387,11 @@ class ServerGui:
 
     # ── arena drawing ───────────────────────────────────────────────────────
 
-    def _draw_arena(self, status, robots):
+    def _draw_arena(self, status, robots, preview_slots=None, preview_assignments=None):
         c = self.canvas
         c.delete("all")
+        preview_slots = preview_slots or []
+        preview_assignments = preview_assignments or {}
         cw = c.winfo_width()
         ch = c.winfo_height()
         if cw < 10:
@@ -285,7 +399,7 @@ class ServerGui:
         if ch < 10:
             ch = ARENA_H
 
-        slots = self.server.patterns.slots(len(robots)) if robots else []
+        slots = preview_slots or (self.server.patterns.slots(len(robots)) if robots else [])
         arena = status["calibration"].get("arena_size") or [1.0, 1.0]
         ax = arena[0] if len(arena) >= 1 else 1.0
         ay = arena[1] if len(arena) >= 2 else 1.0
@@ -323,7 +437,8 @@ class ServerGui:
             c.create_line(gx0, y, gx1, y, fill="#f0f0f0")
             n += 1
 
-        # target slots (rings, numbered)
+        # target slots (rings, numbered). While editing controls these are the
+        # preview slots; the server starts moving only after GO / move.
         r_slot = max(0.05 * scale, 5)
         for i, (sx, sy) in enumerate(slots):
             px, py = to_px(sx, sy)
@@ -335,12 +450,20 @@ class ServerGui:
         # robots (dot + heading arrow + dashed line to assigned slot)
         for r in robots:
             px, py = to_px(r["x"], r["y"])
-            if r["slot_xy"] is not None:
-                sx, sy = to_px(*r["slot_xy"])
+            slot_xy = None
+            slot_index = preview_assignments.get(r["id"])
+            if slot_index is not None and 0 <= slot_index < len(slots):
+                slot_xy = slots[slot_index]
+            elif r["slot_xy"] is not None:
+                slot_xy = r["slot_xy"]
+            if slot_xy is not None:
+                sx, sy = to_px(*slot_xy)
                 c.create_line(px, py, sx, sy, fill="#bbbbbb", dash=(3, 2))
             fill = _STATE_FILL.get(r["state"], "#888888")
             rr = 7
-            c.create_oval(px - rr, py - rr, px + rr, py + rr, fill=fill, outline="")
+            outside = r["x"] < 0.0 or r["x"] > ax or r["y"] < 0.0 or r["y"] > ay
+            c.create_oval(px - rr, py - rr, px + rr, py + rr, fill=fill,
+                          outline="#c62828" if outside else "", width=2 if outside else 1)
             hx = px + math.cos(r["theta"]) * 16
             hy = py - math.sin(r["theta"]) * 16
             c.create_line(px, py, hx, hy, fill="black", width=2, arrow="last")
@@ -351,7 +474,7 @@ class ServerGui:
             c.create_text(cw / 2, ch / 2, text="no robots detected", fill="#999999")
         c.create_text(8, ch - 8, anchor="sw", fill="#777777",
                       font=("TkDefaultFont", 8),
-                      text="dot = robot   ring = target slot   arrow = heading")
+                      text="dot = robot   ring = preview target   arrow = heading")
 
     # ── lifecycle ───────────────────────────────────────────────────────────
 
@@ -380,6 +503,11 @@ def parse_args():
                         help="JSON-lines log output path")
     parser.add_argument("--calibration", default="camera/arena_calibration.json",
                         help="arena calibration file (its arena_size scales the canvas)")
+    parser.add_argument("--sim-unity-bounds", nargs=4, type=float,
+                        default=DEFAULT_SIM_UNITY_BOUNDS,
+                        metavar=("MIN_X", "MAX_X", "MIN_Z", "MAX_Z"),
+                        help="legacy Unity world bounds mapped onto the calibrated "
+                             "arena when frames lack coordinate_frame=arena_metres")
     return parser.parse_args()
 
 
@@ -393,6 +521,7 @@ def main():
         log_path=args.log_path,
         enable_cli=False,  # the GUI is the operator interface
         calibration_path=args.calibration,
+        sim_unity_bounds=args.sim_unity_bounds,
     )
     ServerGui(server).run()
 

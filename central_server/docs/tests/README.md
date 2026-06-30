@@ -26,11 +26,18 @@ top.
    coordinate-frame / turn-sign agreement, open-loop command cadence, robot-ID
    allocation, and the other cross-team gotchas to check before wiring real robots
    or Unity to the server. Read it before the first hardware/Unity run.
+6. [`06_staged_integration_windows.md`](06_staged_integration_windows.md) —
+   **staged demo (Windows).** One build-it-up walkthrough that adds a part at a
+   time: GUI server + camera + ArUco (Stage 1) → Unity, with a from-zero Unity
+   setup (Stage 2) → everything together with the ESP32 **simulated** (Stage 3).
+   Uses two helper scripts in `central_server/`: `robot_sim.py` (simulated robot
+   fleet) and `unity_bridge.py` (makes Unity's frames readable by the server).
 
 They all share one broker (`mosquitto -c mosquitto.conf` from the repo root) and
-the same Python venv. Server commands run from `central_server/`; camera tools
-(`demo_publish.py`, `arena_calibration.py`, `camera_aruco.py`, `check_stream.py`)
-run from `central_server/camera/`.
+the same Python venv. Server commands (`server.py`, `server_gui.py`) and the
+simulators (`robot_sim.py`, `unity_bridge.py`) run from `central_server/`; camera
+tools (`demo_publish.py`, `arena_calibration.py`, `camera_aruco.py`,
+`check_stream.py`) run from `central_server/camera/`.
 
 ---
 
