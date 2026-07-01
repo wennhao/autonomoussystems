@@ -42,7 +42,7 @@ namespace M2MqttUnity
     {
         [Header("MQTT broker configuration")]
         [Tooltip("IP address or URL of the host running the broker")]
-        public string brokerAddress = "localhost";
+        public string brokerAddress = "10.115.135.100";
         [Tooltip("Port where the broker accepts connections")]
         public int brokerPort = 1883;
         [Tooltip("Use encrypted connection")]

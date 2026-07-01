@@ -177,3 +177,5 @@ MonoBehaviour:
   mqttUserName: 
   mqttPassword: 
   connected: 0
+  brokerAddressOverride: 10.115.135.100
+  brokerPortOverride: 1883

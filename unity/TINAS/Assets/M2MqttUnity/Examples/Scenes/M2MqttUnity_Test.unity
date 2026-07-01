@@ -3561,7 +3561,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d8ae7f2a3a805f64aa1aabc8f8b47be5, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::M2MqttUnity.Examples.RobotHandlerMQTT
-  brokerAddress: localhost
+  brokerAddress: 10.115.135.100
   brokerPort: 1883
   isEncrypted: 0
   certificateName: 
@@ -3571,6 +3571,13 @@ MonoBehaviour:
   mqttUserName: 
   mqttPassword: 
   connected: 0
+  mqttMsgDelaySeconds: 0.2
+  brokerAddressOverride: 10.115.135.100
+  brokerPortOverride: 1883
+  arenaWidthMeters: 1
+  arenaHeightMeters: 0.8
+  unityArenaMin: {x: -40, y: -40}
+  unityArenaMax: {x: 40, y: 40}
   robotHandler: {fileID: 1683082054}
   camConnection: {fileID: 126278273}
 --- !u!1 &1699045181

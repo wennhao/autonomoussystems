@@ -13,7 +13,7 @@ public class Robot : MonoBehaviour
     private float distance = 0;
     private bool halt = true;
 
-    private const float TURN_90_MS = 3000; // per second
+    private const float TURN_90_MS = 1000; // per second
     private const float turnThreshold = 0.01f;
 
     private const float DIST_PER_SEC = 5f; // per second

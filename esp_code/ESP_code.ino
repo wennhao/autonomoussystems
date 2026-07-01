@@ -10,7 +10,7 @@
 const char* WIFI_SSID = "appel";
 const char* WIFI_PASS = "L4k0S3njU7";
 
-const char* MQTT_HOST = "10.115.135.190";//"172.20.10.3";//"broker.emqx.io";//"172.20.10.2";
+const char* MQTT_HOST = "10.115.135.100";//"10.115.135.190";//"172.20.10.3";//"broker.emqx.io";//"172.20.10.2";
 const uint16_t MQTT_PORT = 1883;
 const char* MQTT_USER = "";
 const char* MQTT_PASS = "";
@@ -44,7 +44,7 @@ const int MAX_DELTA_US = 400;   // maximale afwijking t.o.v. stop (versnelling)
 const int DEFAULT_SPEED = 70;    // 0..100
 
 // Draaitijd voor ongeveer 90 graden
-unsigned long TURN_90_MS = 3000;  // afstellen op chassis
+unsigned long TURN_90_MS = 1000;  // afstellen op chassis
 unsigned long DIST_PER_SEC = 5;
 
 // ======================
