@@ -23,10 +23,7 @@ namespace M2MqttUnity.Examples
         private float mqttMsgDelaySeconds = 0.2f;
         private float lastMsgSentTime = 0;
 
-        [Header("MQTT broker")]
-        [SerializeField]
         private string brokerAddressOverride = MainInfo.brokerAddress;
-        [SerializeField]
         private int brokerPortOverride = MainInfo.brokerPort;
 
         [Header("Arena calibration")]
@@ -232,7 +229,16 @@ namespace M2MqttUnity.Examples
             return distanceMeters / Mathf.Max(0.0001f, metersPerUnityAlongForward);
         }
 
-        private static float ServerHeadingToUnityYaw(float serverHeadingRadians)
+        public Vector3 ServerPositionToUnity(Vector2 position)
+        {
+            return new Vector3(
+                position.x / metersPerUnityX + unityArenaMin.x,
+                0,
+                position.y / metersPerUnityZ + unityArenaMin.y
+            );
+        }
+
+        public static float ServerHeadingToUnityYaw(float serverHeadingRadians)
         {
             float unityForwardX = Mathf.Cos(serverHeadingRadians) / metersPerUnityX;
             float unityForwardZ = Mathf.Sin(serverHeadingRadians) / metersPerUnityZ;

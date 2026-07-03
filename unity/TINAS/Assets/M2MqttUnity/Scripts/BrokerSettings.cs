@@ -12,7 +12,7 @@ namespace M2MqttUnity
     public class BrokerSettings
     {
         [Tooltip("Address of the host running the broker")]
-        public string host = "localhost";
+        public string host = "10.115.135.100";
 
         [Tooltip("Port used to access the broker")]
         public int port = 1883;

@@ -52,10 +52,7 @@ namespace M2MqttUnity.Examples
     {
         public bool connected = false;
 
-        [Header("MQTT broker")]
-        [SerializeField]
         private string brokerAddressOverride = MainInfo.brokerAddress;
-        [SerializeField]
         private int brokerPortOverride = MainInfo.brokerPort;
 
         private const string baseTopic = "swarm/robots/+/commands";

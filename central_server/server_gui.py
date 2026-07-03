@@ -73,7 +73,8 @@ class ServerGui:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self._apply_style()
-        self.root.minsize(580, 760)
+        self.root.minsize(820, 760)
+        self.root.geometry("820x800")
         self._build_header()
         self._build_controls()
         self._build_arena()
