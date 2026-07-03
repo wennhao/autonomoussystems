@@ -17,12 +17,12 @@ public class RobotHandler : MonoBehaviour
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
     {
-        const int amountOfRobots = 10;
+        const int amountOfRobots = 3;
         for (int i = 0; i < amountOfRobots; i++)
         {
             var rrr = UnityEngine.Random.Range(-40.0f, 40.0f);
             // Spawn robots
-            SpawnRobot(i, new Vector3(-40 + i * ((100 - 20) / amountOfRobots), 10, rrr));
+            SpawnRobot(i + 3, new Vector3(-40 + i * ((100 - 20) / Mathf.Max(amountOfRobots, 1)), 10, rrr));
         }
     }
 
