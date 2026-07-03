@@ -16,10 +16,11 @@ import sys
 MODES = ("aruco", "demo")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-CAMERA_DIR = os.path.join(_HERE, "camera")
-LOG_DIR = os.path.join(_HERE, "logs")
+_CENTRAL_SERVER_DIR = os.path.dirname(_HERE)
+CAMERA_DIR = os.path.join(_CENTRAL_SERVER_DIR, "camera")
+LOG_DIR = os.path.join(_CENTRAL_SERVER_DIR, "logs")
 
-_SCRIPT = {"aruco": "camera_aruco.py", "demo": "demo_publish.py"}
+_SCRIPT = {"aruco": "camera_aruco.py", "demo": os.path.join("tests", "demo_publish.py")}
 
 
 class CameraProcess:

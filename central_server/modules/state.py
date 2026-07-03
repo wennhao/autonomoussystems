@@ -11,6 +11,14 @@ state_store.py and camera_input.py:
 Robots do not expire: once a robot is seen it stays in the store (and stays
 "active") until the process restarts. There is no time-based lost-detection, so
 the frame `timestamp` is not required and is ignored if present.
+
+An operator can also explicitly `ignore()` a robot/marker id (e.g. a spurious
+detection or a marker that isn't actually a robot). Ignored ids are dropped
+immediately and rejected on every later `update()`, so a camera that keeps
+re-detecting the same marker won't bring it back. `unignore()` reverses this;
+the id reappears on its next `update()` if the camera is still reporting it.
+The ignore-list is in-memory only and resets with the process, same as the
+store itself.
 """
 
 from dataclasses import dataclass
@@ -34,8 +42,11 @@ class RobotState:
 class StateStore:
     def __init__(self):
         self.robots: dict[int, RobotState] = {}
+        self.ignored: set[int] = set()
 
     def update(self, robot_id: int, pose: Pose) -> None:
+        if robot_id in self.ignored:
+            return
         self.robots[robot_id] = RobotState(robot_id, pose)
 
     def get(self, robot_id: int) -> Optional[RobotState]:
@@ -44,6 +55,15 @@ class StateStore:
     def all_active(self) -> list[RobotState]:
         """Every robot the store has ever seen. Robots never expire."""
         return list(self.robots.values())
+
+    def ignore(self, robot_id: int) -> None:
+        """Block a robot/marker id and drop it from the store immediately."""
+        self.ignored.add(robot_id)
+        self.robots.pop(robot_id, None)
+
+    def unignore(self, robot_id: int) -> None:
+        """Allow a previously-ignored id to be tracked again on its next update()."""
+        self.ignored.discard(robot_id)
 
 
 def handle_camera_frame(store: StateStore, frame: dict) -> None:

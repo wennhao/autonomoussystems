@@ -27,11 +27,31 @@ def _robot_state(distance, robot_id, deferred, publishing, slot_xy):
     return "move"
 
 
-def _robots(server):
+def _robot_row(robot, *, source, display_id, slot_index=None, slot_xy=None,
+               distance=None, eta=None, state="display", display_only=False):
+    return {
+        "id": robot.robot_id,
+        "display_id": display_id,
+        "source": source,
+        "display_only": display_only,
+        "x": robot.pose.x,
+        "y": robot.pose.y,
+        "theta": robot.pose.theta,
+        "confidence": robot.pose.confidence,
+        "slot_index": slot_index,
+        "slot_xy": slot_xy,
+        "distance": distance,
+        "eta": eta,
+        "state": state,
+    }
+
+
+def _control_robots(server):
     active = server.store.all_active()
     slots = server.patterns.slots(len(active)) if active else []
     assignments = server.last_assignments
     deferred = set(server.last_deferred)
+    source = getattr(server, "pose_source", "camera")
 
     rows = []
     for robot in active:
@@ -45,20 +65,39 @@ def _robots(server):
             _, distance = encode_move(robot.pose, slot_xy)
             eta = distance / ROBOT_SPEED if ROBOT_SPEED > 0 else None
 
-        rows.append({
-            "id": robot.robot_id,
-            "x": robot.pose.x,
-            "y": robot.pose.y,
-            "theta": robot.pose.theta,
-            "confidence": robot.pose.confidence,
-            "slot_index": slot_index,
-            "slot_xy": slot_xy,
-            "distance": distance,
-            "eta": eta,
-            "state": _robot_state(distance if distance is not None else 0.0,
-                                  robot.robot_id, deferred, server.publishing, slot_xy),
-        })
+        rows.append(_robot_row(
+            robot,
+            source=source,
+            display_id=str(robot.robot_id),
+            slot_index=slot_index,
+            slot_xy=slot_xy,
+            distance=distance,
+            eta=eta,
+            state=_robot_state(distance if distance is not None else 0.0,
+                               robot.robot_id, deferred, server.publishing, slot_xy),
+            display_only=False,
+        ))
     return rows
+
+
+def _display_robots(server):
+    display_store = getattr(server, "display_store", None)
+    if display_store is None:
+        return []
+    return [
+        _robot_row(
+            robot,
+            source="sim",
+            display_id=f"sim:{robot.robot_id}",
+            state="display",
+            display_only=True,
+        )
+        for robot in display_store.all_active()
+    ]
+
+
+def _robots(server):
+    return _control_robots(server) + _display_robots(server)
 
 
 def _camera(server, now):

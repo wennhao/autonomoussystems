@@ -25,6 +25,7 @@ _STATE_TEXT = {
     "deferred": "[yellow]… held[/]",
     "paused": "[dim]paused[/]",
     "idle": "[dim]idle[/]",
+    "display": "[magenta]display[/]",
 }
 
 
@@ -53,9 +54,9 @@ def _robot_table(status):
     table = Table(expand=True)
     for col in ("id", "pos (x,y)", "θ", "slot", "dist", "eta", "state"):
         table.add_column(col)
-    for r in sorted(status["robots"], key=lambda r: r["id"]):
+    for r in sorted(status["robots"], key=lambda r: (r.get("source", ""), r["id"])):
         table.add_row(
-            str(r["id"]),
+            r.get("display_id", str(r["id"])),
             f"{_fmt(r['x'], '.2f')},{_fmt(r['y'], '.2f')}",
             _fmt(r["theta"], ".2f"),
             "-" if r["slot_index"] is None else str(r["slot_index"]),

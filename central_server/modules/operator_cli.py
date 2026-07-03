@@ -146,7 +146,7 @@ class OperatorCli:
     def _camera_check(self, url):
         try:
             result = subprocess.run(
-                [sys.executable, "check_stream.py", "--source", url, "--tries", "15"],
+                [sys.executable, os.path.join("tests", "check_stream.py"), "--source", url, "--tries", "15"],
                 cwd=camera_control.CAMERA_DIR, capture_output=True, text=True, timeout=25,
             )
         except subprocess.TimeoutExpired:
@@ -186,12 +186,13 @@ class OperatorCli:
         if not rows:
             print("no robots detected")
             return
-        print(f"{'id':<4}{'x':<7}{'y':<7}{'theta':<8}{'slot':<6}{'dist':<7}{'eta':<7}{'state'}")
-        for r in sorted(rows, key=lambda r: r["id"]):
+        print(f"{'id':<8}{'src':<7}{'x':<7}{'y':<7}{'theta':<8}{'slot':<6}{'dist':<7}{'eta':<7}{'state'}")
+        for r in sorted(rows, key=lambda r: (r.get("source", ""), r["id"])):
             dist = f"{r['distance']:.2f}" if r["distance"] is not None else "-"
             eta = f"{r['eta']:.1f}s" if r["eta"] is not None else "-"
             slot = "-" if r["slot_index"] is None else str(r["slot_index"])
-            print(f"{r['id']:<4}{r['x']:<7.2f}{r['y']:<7.2f}{r['theta']:<8.2f}"
+            print(f"{r.get('display_id', str(r['id'])):<8}{r.get('source', '-'):<7}"
+                  f"{r['x']:<7.2f}{r['y']:<7.2f}{r['theta']:<8.2f}"
                   f"{slot:<6}{dist:<7}{eta:<7}{r['state']}")
 
     def _print_health(self):

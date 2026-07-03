@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mod
 from assignment import assign_hungarian
 from path_planning import SAFETY_MARGIN
 from patterns import PatternManager
-from server import DEFAULT_SIM_UNITY_BOUNDS, MqttCentralServer
+from server import DEFAULT_SIM_UNITY_BOUNDS, POSE_SOURCE_TOPICS, MqttCentralServer
 from status_snapshot import build_status
 
 
@@ -35,6 +35,7 @@ _STATE_FILL = {
     "deferred": "#e08a00",  # amber
     "paused": "#888888",    # grey
     "idle": "#888888",
+    "display": "#6a1b9a",   # purple
 }
 ARENA_W, ARENA_H = 460, 320   # default canvas size (px)
 
@@ -78,6 +79,7 @@ class ServerGui:
         self._build_arena()
         self._build_health()
         self._build_table()
+        self._build_marker_controls()
         self._build_statusbar()
 
     # ── layout ──────────────────────────────────────────────────────────────
@@ -159,10 +161,10 @@ class ServerGui:
             self.health_labels[key] = lab
 
     def _build_table(self):
-        columns = ("robot", "slot", "x", "y", "theta", "dist", "eta", "conf", "state")
+        columns = ("robot", "src", "slot", "x", "y", "theta", "dist", "eta", "conf", "state")
         self.tree = ttk.Treeview(self.root, columns=columns, show="headings",
                                  height=6)
-        widths = {"state": 84, "robot": 48, "slot": 44, "eta": 56, "conf": 48}
+        widths = {"state": 84, "robot": 58, "src": 54, "slot": 44, "eta": 56, "conf": 48}
         for col in columns:
             self.tree.heading(col, text=col)
             self.tree.column(col, width=widths.get(col, 60), anchor="center")
@@ -170,6 +172,25 @@ class ServerGui:
         for state, color in _STATE_FILL.items():
             self.tree.tag_configure(state, foreground=color)
         self.tree.pack(fill="x", padx=8, pady=4)
+
+    def _build_marker_controls(self):
+        """Let the operator drop a wrongly-detected robot/marker id from the
+        table (e.g. a false ArUco detection) and undo that later. Ignoring is
+        server-side only (see StateStore.ignore) — it does not touch the
+        camera process, and resets when the server restarts."""
+        frame = ttk.Frame(self.root)
+        frame.pack(fill="x", padx=8, pady=(0, 4))
+
+        ttk.Button(frame, text="Remove selected", command=self._remove_selected_robots).pack(
+            side="left")
+
+        ignored_frame = ttk.LabelFrame(frame, text="ignored")
+        ignored_frame.pack(side="left", padx=(12, 0), fill="x", expand=True)
+        self.ignored_listbox = tk.Listbox(ignored_frame, height=2, exportselection=False)
+        self.ignored_listbox.pack(side="left", fill="x", expand=True, padx=4, pady=2)
+        ttk.Button(ignored_frame, text="Unignore selected",
+                   command=self._unignore_selected).pack(side="left", padx=4)
+        self._shown_ignored = ()
 
     def _build_statusbar(self):
         self.status_var = tk.StringVar(value="starting…")
@@ -222,14 +243,15 @@ class ServerGui:
             return
 
         status = build_status(self.server)
-        robots = sorted(status["robots"], key=lambda r: r["id"])
-        if not robots:
+        robots = sorted(status["robots"], key=lambda r: (r.get("source", ""), r["id"]))
+        control_robots = [r for r in robots if not r.get("display_only")]
+        if not control_robots:
             self.server.publishing = False
             self._movement_armed = False
             self._message("GO blocked: no robots detected yet", "#c62828")
             return
 
-        outside = self._robots_outside_arena(status, robots)
+        outside = self._robots_outside_arena(status, control_robots)
         if outside:
             self.server.publishing = False
             self._movement_armed = False
@@ -264,7 +286,7 @@ class ServerGui:
         self._movement_armed = True
         self.server.publishing = True
         self._message(
-            f"GO: moving {len(robots)} robot(s) → {kind}  param={param}  centre={center}",
+            f"GO: moving {len(control_robots)} robot(s) → {kind}  param={param}  centre={center}",
             "#2e7d32",
         )
 
@@ -298,6 +320,47 @@ class ServerGui:
         count = self.server.halt_all()
         self._message(f"HALT broadcast to {count} active robot(s)", "#c62828")
 
+    def _remove_selected_robots(self):
+        selection = self.tree.selection()
+        if not selection:
+            self._message("select a robot row first", "#e08a00")
+            return
+        ids = []
+        for item in selection:
+            robot_id = str(self.tree.item(item, "values")[0])
+            if ":" in robot_id:
+                continue
+            ids.append(int(robot_id))
+        if not ids:
+            self._message("selected rows are display-only", "#e08a00")
+            return
+        for robot_id in ids:
+            self.server.store.ignore(robot_id)
+        self._message(
+            f"ignoring {', '.join(str(i) for i in ids)} — won't reappear until server restart",
+            "#c62828")
+
+    def _unignore_selected(self):
+        selection = self.ignored_listbox.curselection()
+        if not selection:
+            self._message("select an ignored id first", "#e08a00")
+            return
+        robot_id = int(self.ignored_listbox.get(selection[0]))
+        self.server.store.unignore(robot_id)
+        self._message(f"un-ignored {robot_id} — will reappear if the camera still sees it",
+                      "#2e7d32")
+
+    def _update_ignored_list(self):
+        """Repopulate the ignored-list box, but only when it actually changed —
+        rebuilding on every refresh tick would wipe out a pending selection."""
+        current = tuple(sorted(self.server.store.ignored))
+        if current == self._shown_ignored:
+            return
+        self._shown_ignored = current
+        self.ignored_listbox.delete(0, "end")
+        for robot_id in current:
+            self.ignored_listbox.insert("end", str(robot_id))
+
     # ── refresh loop ────────────────────────────────────────────────────────
 
     def _refresh(self):
@@ -307,20 +370,35 @@ class ServerGui:
             return
 
         status = build_status(self.server)
-        robots = sorted(status["robots"], key=lambda r: r["id"])
+        robots = sorted(status["robots"], key=lambda r: (r.get("source", ""), r["id"]))
+        control_robots = [r for r in robots if not r.get("display_only")]
 
         self._update_header(status, robots)
         self._update_health(status)
 
+        # Item ids are recreated every tick, so selection can't survive a plain
+        # delete+reinsert — remember which robot ids were selected and restore
+        # the equivalent new rows afterwards.
+        selected_ids = {
+            str(self.tree.item(item, "values")[0]) for item in self.tree.selection()
+        }
         self.tree.delete(*self.tree.get_children())
+        to_reselect = []
         for r in robots:
             slot = "-" if r["slot_index"] is None else r["slot_index"]
             dist = "-" if r["distance"] is None else f"{r['distance']:.2f}"
             eta = "-" if r["eta"] is None else f"{r['eta']:.1f}s"
             conf = "-" if r["confidence"] is None else f"{r['confidence']:.2f}"
-            self.tree.insert("", "end", tags=(r["state"],), values=(
-                r["id"], slot, f"{r['x']:.2f}", f"{r['y']:.2f}",
+            item = self.tree.insert("", "end", tags=(r["state"],), values=(
+                r.get("display_id", str(r["id"])), r.get("source", "-"), slot,
+                f"{r['x']:.2f}", f"{r['y']:.2f}",
                 f"{r['theta']:.2f}", dist, eta, conf, r["state"]))
+            if r.get("display_id", str(r["id"])) in selected_ids:
+                to_reselect.append(item)
+        if to_reselect:
+            self.tree.selection_set(to_reselect)
+
+        self._update_ignored_list()
 
         preview_slots, preview_assignments = self._preview()
         try:
@@ -330,7 +408,7 @@ class ServerGui:
             self.canvas.create_text(8, 8, anchor="nw", fill="red",
                                     text=f"arena draw error: {error}")
 
-        outside = self._robots_outside_arena(status, robots)
+        outside = self._robots_outside_arena(status, control_robots)
         warning = ""
         if outside:
             ids = ", ".join(str(r["id"]) for r in outside)
@@ -376,11 +454,13 @@ class ServerGui:
         self.hdr_pub.config(text="publishing" if pub else "paused",
                             fg="#2e7d32" if pub else "#e08a00")
 
-        arrived = sum(1 for r in robots if r["state"] == "arrived")
-        moving = sum(1 for r in robots if r["state"] == "move")
-        held = sum(1 for r in robots if r["state"] == "deferred")
+        control_robots = [r for r in robots if not r.get("display_only")]
+        display = sum(1 for r in robots if r.get("display_only"))
+        arrived = sum(1 for r in control_robots if r["state"] == "arrived")
+        moving = sum(1 for r in control_robots if r["state"] == "move")
+        held = sum(1 for r in control_robots if r["state"] == "deferred")
         self.hdr_robots.config(
-            text=f"{len(robots)} robots · {arrived} arrived · {moving} moving · {held} held",
+            text=f"{len(control_robots)} robots · {display} sim · {arrived} arrived · {moving} moving · {held} held",
             fg="#333333")
 
     def _update_health(self, status):
@@ -455,11 +535,12 @@ class ServerGui:
         for r in robots:
             px, py = to_px(r["x"], r["y"])
             slot_xy = None
-            slot_index = preview_assignments.get(r["id"])
-            if slot_index is not None and 0 <= slot_index < len(slots):
-                slot_xy = slots[slot_index]
-            elif r["slot_xy"] is not None:
-                slot_xy = r["slot_xy"]
+            if not r.get("display_only"):
+                slot_index = preview_assignments.get(r["id"])
+                if slot_index is not None and 0 <= slot_index < len(slots):
+                    slot_xy = slots[slot_index]
+                elif r["slot_xy"] is not None:
+                    slot_xy = r["slot_xy"]
             if slot_xy is not None:
                 sx, sy = to_px(*slot_xy)
                 c.create_line(px, py, sx, sy, fill="#bbbbbb", dash=(3, 2))
@@ -471,7 +552,7 @@ class ServerGui:
             hx = px + math.cos(r["theta"]) * 16
             hy = py - math.sin(r["theta"]) * 16
             c.create_line(px, py, hx, hy, fill="black", width=2, arrow="last")
-            c.create_text(px + rr + 8, py, text=str(r["id"]),
+            c.create_text(px + rr + 8, py, text=r.get("display_id", str(r["id"])),
                           font=("TkDefaultFont", 9, "bold"))
 
         if not robots:
@@ -505,13 +586,49 @@ def parse_args():
                         help="pattern size: spacing (line) / radius (circle) / side (triangle)")
     parser.add_argument("--log-path", default="logs/central_server.jsonl",
                         help="JSON-lines log output path")
-    parser.add_argument("--calibration", default="camera/arena_calibration.json",
+    parser.add_argument("--calibration", default="camera/calibration/arena_calibration.json",
                         help="arena calibration file (its arena_size scales the canvas)")
     parser.add_argument("--sim-unity-bounds", nargs=4, type=float,
                         default=DEFAULT_SIM_UNITY_BOUNDS,
                         metavar=("MIN_X", "MAX_X", "MIN_Z", "MAX_Z"),
                         help="legacy Unity world bounds mapped onto the calibrated "
                              "arena when frames lack coordinate_frame=arena_metres")
+    parser.add_argument("--pose-source", choices=POSE_SOURCE_TOPICS, default="camera",
+                        help="which pose topic to ingest: camera, sim, or both")
+    parser.add_argument("--physical-robot-ids", default="1,2",
+                        help="comma/space separated robot ids reserved for the real camera "
+                             "when pose-source includes both camera and sim; empty disables")
+    parser.add_argument("--physical-turn-sign", type=float, choices=(-1.0, 1.0), default=1.0,
+                        help="turn multiplier for physical robot ids; use -1 only for firmware "
+                             "that turns clockwise on a positive turn command")
+    parser.add_argument("--physical-turn-bias", type=float, default=0.05,
+                        help="constant turn bias in radians added for physical robot ids "
+                             "(positive = steer left/CCW to correct a rightward landing drift)")
+    parser.add_argument("--command-interval", type=float, default=4.0,
+                        help="minimum seconds between move commands per robot; higher "
+                             "waits longer for a fresh camera frame before re-adjusting")
+    parser.add_argument("--max-distance", type=float, default=0.0,
+                        help="cap each commanded distance in metres; 0 disables")
+    parser.add_argument("--turn-deadband", type=float, default=0.18,
+                        help="minimum effective turn in radians during the heading phase")
+    parser.add_argument("--turn-gain", type=float, default=0.8,
+                        help="scale factor applied to each commanded turn; <1 steers less "
+                             "aggressively, 1 disables damping")
+    parser.add_argument("--heading-tolerance", type=float, default=0.20,
+                        help="accepted heading error in radians: above it the robot turns "
+                             "in place (no drive), within it it drives straight")
+    parser.add_argument("--near-radius", type=float, default=0.15,
+                        help="distance in metres under which close-in scaling applies "
+                             "(smaller turns, longer delay); 0 disables")
+    parser.add_argument("--drive-gain", type=float, default=0.7,
+                        help="fraction of the remaining distance driven per step; <1 shrinks "
+                             "each move as the robot approaches (less overshoot)")
+    parser.add_argument("--first-drive-gain", type=float, default=0.5,
+                        help="fraction of the remaining distance for the FIRST drive of a "
+                             "journey; tempers the long opening shot against overshoot")
+    parser.add_argument("--near-delay-factor", type=float, default=1.5,
+                        help="command-interval multiplier reached on the slot; scales from "
+                             "1x at near-radius up to this on target")
     return parser.parse_args()
 
 
@@ -526,6 +643,19 @@ def main():
         enable_cli=False,  # the GUI is the operator interface
         calibration_path=args.calibration,
         sim_unity_bounds=args.sim_unity_bounds,
+        pose_source=args.pose_source,
+        physical_robot_ids=args.physical_robot_ids,
+        physical_turn_sign=args.physical_turn_sign,
+        physical_turn_bias=args.physical_turn_bias,
+        command_interval=args.command_interval,
+        max_distance=args.max_distance,
+        turn_deadband=args.turn_deadband,
+        turn_gain=args.turn_gain,
+        heading_tolerance=args.heading_tolerance,
+        near_radius=args.near_radius,
+        drive_gain=args.drive_gain,
+        first_drive_gain=args.first_drive_gain,
+        near_delay_factor=args.near_delay_factor,
     )
     ServerGui(server).run()
 

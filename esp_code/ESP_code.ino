@@ -10,7 +10,7 @@
 const char* WIFI_SSID = "appel";
 const char* WIFI_PASS = "L4k0S3njU7";
 
-const char* MQTT_HOST = "10.115.135.190";//"172.20.10.3";//"broker.emqx.io";//"172.20.10.2";
+const char* MQTT_HOST = "10.115.135.100";//"172.20.10.3";//"broker.emqx.io";//"172.20.10.2";
 const uint16_t MQTT_PORT = 1883;
 const char* MQTT_USER = "";
 const char* MQTT_PASS = "";
@@ -43,9 +43,15 @@ const bool RIGHT_INVERT = true;
 const int MAX_DELTA_US = 400;   // maximale afwijking t.o.v. stop (versnelling)
 const int DEFAULT_SPEED = 70;    // 0..100
 
-// Draaitijd voor ongeveer 90 graden
-unsigned long TURN_90_MS = 3000;  // afstellen op chassis
-unsigned long DIST_PER_SEC = 5;
+// Per-robot calibratie. Elke robot draait dezelfde firmware; kies op ROBOT_ID.
+// Ingemeten waarden:
+//   Robot 1: 8 cm/s rijden,  hele cirkel (360°) in 3.5 s
+//   Robot 2: 11 cm/s rijden, hele cirkel (360°) in 2.5 s
+// SPEED_M_PER_S: rijsnelheid in m/s bij DEFAULT_SPEED (server stuurt distance in m).
+// FULL_CIRCLE_S: tijd voor een hele cirkel; TURN_90_MS = die tijd / 4 (90° = ¼ cirkel).
+const float FULL_CIRCLE_S = (ROBOT_ID == 2) ? 2.5f : 3.5f;
+float SPEED_M_PER_S       = (ROBOT_ID == 2) ? 0.11f : 0.08f;
+unsigned long TURN_90_MS  = (unsigned long)(FULL_CIRCLE_S * 1000.0f / 4.0f);
 
 // ======================
 // MQTT topics
@@ -71,7 +77,7 @@ unsigned long localOverrideUntil = 0;
 int overrideLeft = 0;
 int overrideRight = 0;
 
-int distance = 0;
+float distance = 0.0f;  // meters, zoals de server het stuurt
 unsigned long driveForwardsUntil = 0;
 bool drivingForwards = false;
 
@@ -131,7 +137,7 @@ void applyDriveFromActiveSource() {
       localOverrideActive = false;
       stopMotors();
       mqttThrottle = DEFAULT_SPEED;
-      driveForwardsUntil = millis() + (distance / DIST_PER_SEC * 1000); // Calculate driveForwards time
+      driveForwardsUntil = millis() + (unsigned long)((distance / SPEED_M_PER_S) * 1000.0f); // meters -> ms rijtijd
       drivingForwards = true;
     }
   }
@@ -204,8 +210,14 @@ void handleCarCommand(const String& msg) {
   }
 
   int sequence = doc["sequence"].as<int>();
-  if (sequence <= commandSequence) {
-    Serial.println("Sequence number behind");
+  // De server begint na een herstart weer bij 1, terwijl de robot zijn laatst
+  // geziene teller onthoudt. Behandel daarom *elke* lagere sequence als een
+  // serverherstart en synchroniseer direct mee; negeer alleen een exacte
+  // herhaling van het laatst uitgevoerde commando. Zo hoeft de teller nooit
+  // eerst de oude stand in te halen voordat de robot weer luistert (en werkt
+  // het herstellen ook als het allereerste commando na herstart wegvalt).
+  if (sequence == commandSequence) {
+    Serial.println("Duplicate sequence, ignoring");
     return;
   }
   commandSequence = sequence;
@@ -217,15 +229,17 @@ void handleCarCommand(const String& msg) {
     stopMotors();
   } else if (command == "move") {
     Serial.println("Received command MOVE");
-    float turn = doc["turn"];
+    float turn = doc["turn"].as<float>();
     Serial.print("-> Turn: ");
     Serial.println(turn);
 
-    distance = doc["distance"];
+    distance = doc["distance"].as<float>();
     Serial.print("-> Distance: ");
     Serial.println(distance);
 
-    int leftspeed = (turn > 0) ? DEFAULT_SPEED : -DEFAULT_SPEED;
+    // Serverconventie: positieve turn = linksom (tegen de klok in, van boven
+    // gezien). Linksom draaien = linkerwiel achteruit, rechterwiel vooruit.
+    int leftspeed = (turn > 0) ? -DEFAULT_SPEED : DEFAULT_SPEED;
     float turnTime = TURN_90_MS / (PI / 2) * turn;
     if (turnTime < 0) turnTime = turnTime * -1;
     startTimedTurn(leftspeed, -leftspeed, turnTime);
@@ -267,8 +281,7 @@ void connectMQTT() {
 
   lastMqttReconnectAttempt = millis();
 
-  String clientId = "ESP32C6-RC-";
-  clientId += String((uint32_t)ESP.getEfuseMac(), HEX);
+  String clientId = "ESP32C6-RC-" + String(ROBOT_ID);
 
   bool ok;
   if (strlen(MQTT_USER) > 0) {

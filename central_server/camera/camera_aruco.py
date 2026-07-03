@@ -3,22 +3,26 @@ from __future__ import annotations  # `set[int] | None` hints work on Python 3.9
 import argparse
 import json
 import math
+import os
+import sys
 import time
 
 import cv2
 import numpy as np
 import paho.mqtt.client as mqtt
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration"))
+
 from arena_calibration import _init_aruco_detector, _detect_markers, load_calibration
 
 CAMERA_TOPIC = "swarm/camera/frames"
-DEFAULT_BROKER = "localhost"
+DEFAULT_BROKER = "10.115.135.100"
 DEFAULT_PORT = 1883
 DEFAULT_FPS = 10.0
 DEFAULT_LOG_INTERVAL = 2.0
 DEFAULT_MARKER_SIZE = 0.05
 DEFAULT_DICT = "DICT_4X4_250"
-DEFAULT_CALIBRATION = "arena_calibration.json"
+DEFAULT_CALIBRATION = "calibration/arena_calibration.json"
 DEFAULT_REF_ID_THRESHOLD = 100
 DEFAULT_MIN_DETECTIONS = 2
 DEFAULT_HOLD_FRAMES = 8

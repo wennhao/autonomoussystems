@@ -252,7 +252,7 @@ const int RIGHT_STOP_US = 1500;
 const bool LEFT_INVERT  = false;
 const bool RIGHT_INVERT = true;
 unsigned long TURN_90_MS = 3000;
-unsigned long DIST_PER_SEC = 5;
+float SPEED_M_PER_S = 0.05f;  // measured drive speed at DEFAULT_SPEED; distance arrives in metres
 ```
 
 Each ESP32 subscribes to:

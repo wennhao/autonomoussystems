@@ -15,7 +15,7 @@ from camera_control import CameraProcess
 from event_logger import EventLogger
 from operator_cli import OperatorCli
 from path_planning import (
-    SLOT_TOLERANCE, arbitrate, encode_move, plan_straight_paths,
+    arbitrate, drop_arrived, encode_move, plan_straight_paths,
 )
 from patterns import PatternManager
 from state import StateStore, handle_camera_frame
@@ -30,15 +30,47 @@ SIMULATED_TOPIC = "swarm/simulated/frames"
 FRAME_TOPICS = (CAMERA_TOPIC, SIMULATED_TOPIC)
 ROBOT_COMMAND_TOPIC = "swarm/robots/{robot_id}/commands"
 _HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_CALIBRATION = "camera/arena_calibration.json"
+DEFAULT_CALIBRATION = "camera/calibration/arena_calibration.json"
 DEFAULT_SIM_UNITY_BOUNDS = (-40.0, 40.0, -40.0, 40.0)  # min x, max x, min z, max z
+CAMERA_HEADING_OFFSET = math.pi
+POSE_SOURCE_TOPICS = {
+    "camera": (CAMERA_TOPIC,),
+    "sim": (SIMULATED_TOPIC,),
+    "both": FRAME_TOPICS,
+}
+
+
+def _parse_robot_ids(value):
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return set()
+        parts = text.replace(",", " ").split()
+    else:
+        parts = value
+    return {int(part) for part in parts}
 
 
 class MqttCentralServer:
     def __init__(self, broker_host, broker_port, patterns=None,
                  log_path="logs/central_server.jsonl", enable_cli=True,
                  calibration_path=DEFAULT_CALIBRATION,
-                 sim_unity_bounds=DEFAULT_SIM_UNITY_BOUNDS):
+                 sim_unity_bounds=DEFAULT_SIM_UNITY_BOUNDS,
+                 pose_source="camera",
+                 physical_robot_ids=(1, 2),
+                 physical_turn_sign=1.0,
+                 physical_turn_bias=0.05,
+                 command_interval=4.0,
+                 max_distance=0.0,
+                 turn_deadband=0.18,
+                 turn_gain=0.8,
+                 heading_tolerance=0.20,
+                 near_radius=0.15,
+                 drive_gain=0.7,
+                 first_drive_gain=0.5,
+                 near_delay_factor=1.5):
         self.broker_host = broker_host
         self.broker_port = broker_port
         # Resolve relative paths against this file's dir (not cwd) and make it
@@ -47,13 +79,38 @@ class MqttCentralServer:
             calibration_path = os.path.join(_HERE, calibration_path)
         self.calibration_path = os.path.abspath(calibration_path)
         self.sim_unity_bounds = tuple(sim_unity_bounds)
+        if pose_source not in POSE_SOURCE_TOPICS:
+            raise ValueError(f"unknown pose source {pose_source!r}; choose from {tuple(POSE_SOURCE_TOPICS)}")
+        self.pose_source = pose_source
+        self.control_topics = POSE_SOURCE_TOPICS[pose_source]
+        self.frame_topics = FRAME_TOPICS
+        self.physical_robot_ids = _parse_robot_ids(physical_robot_ids)
+        self.physical_turn_sign = 1.0 if float(physical_turn_sign) >= 0.0 else -1.0
+        self.physical_turn_bias = float(physical_turn_bias)
+        self.command_interval = max(0.0, float(command_interval))
+        self.max_distance = max(0.0, float(max_distance))
+        self.turn_deadband = max(0.0, float(turn_deadband))
+        self.turn_gain = max(0.0, float(turn_gain))
+        self.heading_tolerance = max(0.0, float(heading_tolerance))
+        self.near_radius = max(0.0, float(near_radius))
+        self.drive_gain = min(1.0, max(0.0, float(drive_gain)))
+        self.first_drive_gain = min(1.0, max(0.0, float(first_drive_gain)))
+        self.near_delay_factor = max(1.0, float(near_delay_factor))
 
         self.store = StateStore()
+        self.display_store = StateStore()
         self.patterns = patterns or PatternManager()
         self.triggers = TriggerEvaluator()
         self.logger = EventLogger(log_path)
         self.sequences = {}
         self.last_assignments = {}
+        self._last_command_time = {}
+        self._reserved_sim_id_warnings = set()
+        # Robots that already got a drive command this journey; cleared per
+        # robot on arrival and for everyone on a pattern change, so the first
+        # (longest) drive of each journey can be tempered against overshoot.
+        self._started_driving = set()
+        self._journey_pattern_version = None
 
         # The operator console launches/stops the camera publisher through this.
         self.camera = CameraProcess()
@@ -131,12 +188,15 @@ class MqttCentralServer:
     # ── MQTT callbacks (run on paho's network thread) ──────────────────────────
 
     def on_connect(self, client, userdata, flags, reason_code=None, properties=None):
-        print(f"Connected to broker, subscribing to {', '.join(FRAME_TOPICS)}")
-        for topic in FRAME_TOPICS:
+        print(
+            f"Connected to broker, subscribing to {', '.join(self.frame_topics)} "
+            f"(control from {', '.join(self.control_topics)})"
+        )
+        for topic in self.frame_topics:
             client.subscribe(topic)
 
     def on_message(self, client, userdata, message):
-        if message.topic not in FRAME_TOPICS:
+        if message.topic not in self.frame_topics:
             return
         try:
             frame = json.loads(message.payload.decode("utf-8"))
@@ -144,6 +204,7 @@ class MqttCentralServer:
             print(f"Invalid frame on {message.topic} ignored: {error}")
             return
         frame = self._normalise_frame(frame, message.topic)
+        frame = self._drop_reserved_sim_ids(frame, message.topic)
         if self.loop is not None:
             # Hand the frame to the asyncio loop; on_message must not block.
             self.loop.call_soon_threadsafe(
@@ -151,6 +212,11 @@ class MqttCentralServer:
 
     def _normalise_frame(self, frame, topic):
         """Return a server-frame dict, converting legacy Unity frames if needed."""
+        if topic == CAMERA_TOPIC and isinstance(frame, dict):
+            return self._wrap_frame_theta(
+                frame, source=frame.get("source", "camera"),
+                heading_offset=CAMERA_HEADING_OFFSET)
+
         if topic != SIMULATED_TOPIC or not isinstance(frame, dict):
             return frame
 
@@ -191,7 +257,7 @@ class MqttCentralServer:
                 "robot_id": robot_id,
                 "x": (unity_x - min_x) * scale_x,
                 "y": (unity_z - min_z) * scale_y,
-                "theta": math.atan2(math.sin(heading), math.cos(heading)),
+                "theta": self._wrap_angle(heading),
                 "confidence": robot.get("confidence", 0.95),
                 "source": "unity",
             })
@@ -206,7 +272,11 @@ class MqttCentralServer:
             "robots": robots_out,
         }
 
-    def _wrap_frame_theta(self, frame, source):
+    @staticmethod
+    def _wrap_angle(angle):
+        return math.atan2(math.sin(angle), math.cos(angle))
+
+    def _wrap_frame_theta(self, frame, source, heading_offset=0.0):
         robots_out = []
         for robot in frame.get("robots", []):
             if not isinstance(robot, dict):
@@ -216,7 +286,7 @@ class MqttCentralServer:
                 theta = float(normalised["theta"])
             except (KeyError, TypeError, ValueError):
                 continue
-            normalised["theta"] = math.atan2(math.sin(theta), math.cos(theta))
+            normalised["theta"] = self._wrap_angle(theta + heading_offset)
             normalised.setdefault("source", source)
             robots_out.append(normalised)
         out = dict(frame)
@@ -224,6 +294,47 @@ class MqttCentralServer:
         out.setdefault("source", source)
         out.setdefault("theta_units", "radians")
         return out
+
+    def _drop_reserved_sim_ids(self, frame, topic):
+        if (
+            topic != SIMULATED_TOPIC
+            or CAMERA_TOPIC not in self.control_topics
+            or not self.physical_robot_ids
+            or not isinstance(frame, dict)
+        ):
+            return frame
+
+        robots = frame.get("robots")
+        if not isinstance(robots, list):
+            return frame
+
+        kept = []
+        dropped = []
+        for robot in robots:
+            try:
+                robot_id = int(robot["robot_id"])
+            except (KeyError, TypeError, ValueError):
+                kept.append(robot)
+                continue
+            if robot_id in self.physical_robot_ids:
+                dropped.append(robot_id)
+            else:
+                kept.append(robot)
+
+        if not dropped:
+            return frame
+
+        new_warnings = sorted(set(dropped) - self._reserved_sim_id_warnings)
+        if new_warnings:
+            self._reserved_sim_id_warnings.update(new_warnings)
+            print(
+                "Ignoring simulated poses for physical robot ids "
+                f"{new_warnings}; camera poses stay authoritative"
+            )
+
+        filtered = dict(frame)
+        filtered["robots"] = kept
+        return filtered
 
     def _arena_size_metres(self):
         try:
@@ -251,15 +362,19 @@ class MqttCentralServer:
             await self._maybe_run_cycle()
 
     async def _handle_frame(self, frame, topic=CAMERA_TOPIC):
-        if isinstance(frame, dict):
+        is_control_topic = topic in self.control_topics
+        if isinstance(frame, dict) and is_control_topic:
             self._log_frame_receipt(frame, topic)
         async with self._cycle_lock:
             try:
-                handle_camera_frame(self.store, frame)
+                target_store = self.store if is_control_topic else self.display_store
+                handle_camera_frame(target_store, frame)
             except (KeyError, TypeError) as error:
                 print(f"Invalid camera frame ignored: {error}")
                 self.logger.log_error(f"bad frame: {error}")
                 return
+        if not is_control_topic:
+            return
         await self._maybe_run_cycle()
 
     def _log_frame_receipt(self, frame, topic):
@@ -315,25 +430,38 @@ class MqttCentralServer:
         slots = self.patterns.slots(len(active))
         assignments = assign_hungarian(active, slots)
         paths = plan_straight_paths(active, slots, assignments)
-        approved = arbitrate(active, paths)
-        deferred = [rid for rid in paths if rid not in approved]
+        poses = {robot.robot_id: robot.pose for robot in active}
+        # Arrived robots are excluded before arbitration: a robot parked on
+        # its slot has ~zero remaining distance, so it would win every
+        # predicted conflict and defer a moving robot forever.
+        pending = drop_arrived(poses, paths)
+        approved = arbitrate(active, pending)
+        deferred = [rid for rid in pending if rid not in approved]
 
         self.last_assignments = assignments
-        poses = {robot.robot_id: robot.pose for robot in active}
+
+        # Journey bookkeeping: a pattern change starts everyone afresh, and a
+        # robot that arrived (dropped from pending) starts afresh next time.
+        if self.patterns.version != self._journey_pattern_version:
+            self._journey_pattern_version = self.patterns.version
+            self._started_driving.clear()
+        self._started_driving.intersection_update(pending.keys())
 
         commanded = []
         if self.publishing:
             for robot_id, waypoints in approved.items():
-                if not waypoints:
-                    continue
-                pose = poses.get(robot_id)
-                if pose is None:
-                    continue
+                pose = poses[robot_id]
                 turn, distance = encode_move(pose, waypoints[0])
-                if distance <= SLOT_TOLERANCE:
-                    continue  # arrived; stop issuing moves to this robot
+                if not self._command_due(robot_id, now, distance):
+                    continue
+                turn, distance = self._shape_move(
+                    turn, distance,
+                    first_drive=robot_id not in self._started_driving)
                 self._publish_move(robot_id, turn, distance)
+                self._last_command_time[robot_id] = now
                 commanded.append(robot_id)
+                if distance > 0.0:
+                    self._started_driving.add(robot_id)
 
         self.last_commanded = commanded
         self.last_deferred = deferred
@@ -385,11 +513,75 @@ class MqttCentralServer:
             "timestamp": time.time(),
             "robot_id": robot_id,
             "command": "move",
-            "turn": turn,
+            "turn": self._command_turn(robot_id, turn),
             "distance": distance,
             "sequence": self._next_sequence(robot_id),
         }
         self._publish(robot_id, command)
+
+    def _command_turn(self, robot_id, turn):
+        if robot_id in self.physical_robot_ids and CAMERA_TOPIC in self.control_topics:
+            # Physical robots drift a touch right of their slot; add a small
+            # left (CCW-positive) bias to land them on centre. Applied in the
+            # server frame before the firmware turn-sign so it survives -1 signs.
+            return (turn + self.physical_turn_bias) * self.physical_turn_sign
+        return turn
+
+    def _command_due(self, robot_id, now, distance):
+        interval = self._command_interval_for(distance)
+        if interval <= 0.0:
+            return True
+        last = self._last_command_time.get(robot_id)
+        return last is None or now - last >= interval
+
+    def _command_interval_for(self, distance):
+        """Base interval, stretched as the robot closes on its slot so the
+        camera can settle before each small final correction."""
+        if self.command_interval <= 0.0 or self.near_radius <= 0.0:
+            return self.command_interval
+        proximity = min(distance / self.near_radius, 1.0)  # 1 far, →0 on slot
+        return self.command_interval * (1.0 + (self.near_delay_factor - 1.0) * (1.0 - proximity))
+
+    def _shape_move(self, turn, distance, first_drive=False):
+        """Stage one move into a heading phase then a drive phase (server-side).
+
+        The robot converges by alternating, one command per cycle:
+
+        - Heading phase: while the heading error to the waypoint is outside the
+          accepted range (``heading_tolerance``), turn toward it in place and
+          hold position (distance 0). The turn is damped by ``turn_gain`` and
+          floored at ``turn_deadband`` so it is always large enough for the
+          servos to act on.
+        - Drive phase: once the heading is inside the accepted range, drive
+          straight with no turn.
+
+        The next camera frame re-evaluates from the fresh pose, so motion is a
+        sequence of clean turn / drive steps instead of a single arc.
+
+        Close in, corrections shrink so the robot stops overshooting: the drive
+        step is a fraction (``drive_gain``) of the remaining distance, and inside
+        ``near_radius`` both the turn and that fraction taper toward zero so the
+        final centimetres don't trigger the left/right angle hunting.
+        """
+        proximity = 1.0
+        if self.near_radius > 0.0:
+            proximity = min(distance / self.near_radius, 1.0)  # 1 far, →0 on slot
+
+        if abs(turn) > self.heading_tolerance:
+            commanded = turn * self.turn_gain * proximity
+            # Floor to the minimum effective turn only when not close in; near
+            # the slot tiny/zero turns are wanted to stop the angle oscillation.
+            if proximity >= 1.0 and abs(commanded) < self.turn_deadband:
+                commanded = math.copysign(self.turn_deadband, turn)
+            return commanded, 0.0
+
+        # The opening drive of a journey covers the whole remaining distance
+        # in one shot, so it overshoots hardest; temper it separately.
+        gain = self.first_drive_gain if first_drive else self.drive_gain
+        step = distance * gain
+        if self.max_distance > 0.0:
+            step = min(step, self.max_distance)
+        return 0.0, step
 
     def _publish_halt(self, robot_id):
         command = {
@@ -402,7 +594,11 @@ class MqttCentralServer:
 
     def _publish(self, robot_id, command):
         topic = ROBOT_COMMAND_TOPIC.format(robot_id=robot_id)
-        self.client.publish(topic, json.dumps(command))
+        payload = json.dumps(command)
+        info = self.client.publish(topic, payload)
+        rc = getattr(info, "rc", None)
+        mid = getattr(info, "mid", None)
+        print(f"publish command -> {topic} rc={rc} mid={mid} payload={payload}")
 
     def halt_all(self):
         """Broadcast a halt to every currently active robot. Returns the count."""
@@ -459,6 +655,42 @@ def parse_args():
                         metavar=("MIN_X", "MAX_X", "MIN_Z", "MAX_Z"),
                         help="legacy Unity world bounds mapped onto the calibrated "
                              "arena when frames lack coordinate_frame=arena_metres")
+    parser.add_argument("--pose-source", choices=POSE_SOURCE_TOPICS, default="camera",
+                        help="which pose topic to ingest: camera, sim, or both")
+    parser.add_argument("--physical-robot-ids", default="1,2",
+                        help="comma/space separated robot ids reserved for the real camera "
+                             "when pose-source includes both camera and sim; empty disables")
+    parser.add_argument("--physical-turn-sign", type=float, choices=(-1.0, 1.0), default=1.0,
+                        help="turn multiplier for physical robot ids; use -1 only for firmware "
+                             "that turns clockwise on a positive turn command")
+    parser.add_argument("--physical-turn-bias", type=float, default=0.05,
+                        help="constant turn bias in radians added for physical robot ids "
+                             "(positive = steer left/CCW to correct a rightward landing drift)")
+    parser.add_argument("--command-interval", type=float, default=4.0,
+                        help="minimum seconds between move commands per robot; higher "
+                             "waits longer for a fresh camera frame before re-adjusting")
+    parser.add_argument("--max-distance", type=float, default=0.0,
+                        help="cap each commanded distance in metres; 0 disables")
+    parser.add_argument("--turn-deadband", type=float, default=0.18,
+                        help="turns below this many radians are sent as 0 (camera noise filter)")
+    parser.add_argument("--turn-gain", type=float, default=0.8,
+                        help="scale factor applied to each commanded turn; <1 steers less "
+                             "aggressively, 1 disables damping")
+    parser.add_argument("--heading-tolerance", type=float, default=0.20,
+                        help="accepted heading error in radians: above it the robot turns "
+                             "in place (no drive), within it it drives straight")
+    parser.add_argument("--near-radius", type=float, default=0.15,
+                        help="distance in metres under which close-in scaling applies "
+                             "(smaller turns, longer delay); 0 disables")
+    parser.add_argument("--drive-gain", type=float, default=0.7,
+                        help="fraction of the remaining distance driven per step; <1 shrinks "
+                             "each move as the robot approaches (less overshoot)")
+    parser.add_argument("--first-drive-gain", type=float, default=0.5,
+                        help="fraction of the remaining distance for the FIRST drive of a "
+                             "journey; tempers the long opening shot against overshoot")
+    parser.add_argument("--near-delay-factor", type=float, default=1.5,
+                        help="command-interval multiplier reached on the slot; scales from "
+                             "1x at near-radius up to this on target")
     parser.add_argument("--no-cli", action="store_true",
                         help="run headless, without the operator console")
     return parser.parse_args()
@@ -480,6 +712,19 @@ def main():
         enable_cli=not args.no_cli,
         calibration_path=args.calibration,
         sim_unity_bounds=args.sim_unity_bounds,
+        pose_source=args.pose_source,
+        physical_robot_ids=args.physical_robot_ids,
+        physical_turn_sign=args.physical_turn_sign,
+        physical_turn_bias=args.physical_turn_bias,
+        command_interval=args.command_interval,
+        max_distance=args.max_distance,
+        turn_deadband=args.turn_deadband,
+        turn_gain=args.turn_gain,
+        heading_tolerance=args.heading_tolerance,
+        near_radius=args.near_radius,
+        drive_gain=args.drive_gain,
+        first_drive_gain=args.first_drive_gain,
+        near_delay_factor=args.near_delay_factor,
     )
     try:
         asyncio.run(server.run())

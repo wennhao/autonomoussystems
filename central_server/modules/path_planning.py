@@ -29,6 +29,24 @@ def plan_straight_paths(robots, slots, assignments):
     return paths
 
 
+def drop_arrived(poses, paths, tolerance=SLOT_TOLERANCE):
+    """Return only the paths of robots still travelling to their waypoint.
+
+    Arrived robots must not reach the arbiter: a robot parked on its slot has
+    ~zero remaining distance, so it wins every predicted conflict and can
+    defer a moving robot forever.
+    """
+    pending = {}
+    for robot_id, waypoints in paths.items():
+        pose = poses.get(robot_id)
+        if pose is None or not waypoints:
+            continue
+        target_x, target_y = waypoints[0]
+        if math.hypot(target_x - pose.x, target_y - pose.y) > tolerance:
+            pending[robot_id] = waypoints
+    return pending
+
+
 def encode_move(pose, waypoint):
     """Convert a world-frame waypoint + the robot's current pose into a
     body-relative (turn, distance) move (design overview §3.7).

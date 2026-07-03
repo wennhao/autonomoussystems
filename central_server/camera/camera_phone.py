@@ -15,8 +15,10 @@ import argparse
 import asyncio
 import json
 import math
+import os
 import socket
 import ssl
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
@@ -25,6 +27,8 @@ import cv2
 import numpy as np
 import paho.mqtt.client as mqtt
 import websockets
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "calibration"))
 
 from arena_calibration import _detect_markers, _init_aruco_detector, load_calibration
 from camera_aruco import compute_arena_pose, compute_confidence
@@ -38,7 +42,7 @@ DEFAULT_WS_PORT = 8765
 DEFAULT_FPS = 15.0
 DEFAULT_MARKER_SIZE = 0.05
 DEFAULT_DICT = "DICT_4X4_250"
-DEFAULT_CALIBRATION = "arena_calibration.json"
+DEFAULT_CALIBRATION = "calibration/arena_calibration.json"
 DEFAULT_REF_ID_THRESHOLD = 100
 
 # Embedded HTML served to the phone browser
