@@ -140,7 +140,7 @@ class ServerGui:
         self.pub_btn = ttk.Button(actions, text="pause publishing",
                                   command=self._toggle_publishing)
         self.pub_btn.pack(side="left")
-        ttk.Button(actions, text="HALT all", command=self._halt).pack(
+        ttk.Button(actions, text="STOP ALL", command=self._halt).pack(
             side="left", padx=8)
 
     def _build_arena(self):

@@ -124,7 +124,7 @@ A window opens with three parts:
   when calibrated, otherwise a 1 × 1 m default, and auto-expands to keep every robot
   in view.
 - **formation controls** — `line` / `circle` / `triangle` radio buttons, `param`,
-  and `centre x/y`, plus **apply**, **pause publishing**, and **HALT all**.
+  and `centre x/y`, plus **apply**, **pause publishing**, and **STOP ALL**.
 - **robot table** — id, slot, x, y, θ, distance, state.
 
 **Try it:** inject the same frames as in section A (the `mosquitto_pub` lines), then

@@ -8,14 +8,13 @@ A single Python process that:
 3. plans a straight-line path to that slot, and
 4. publishes a per-robot `move` (`turn` + `distance`) command back over MQTT.
 
-The robots are dumb actuators — they run their own "turn, then drive" controller.
-This server only plans; it never steers cycle-by-cycle. Camera poses are treated
-as ground truth (no robot status return path).
+Robots are dumb actuators (own "turn, then drive" controller) — this server
+only plans, never steers cycle-by-cycle. Camera poses are treated as ground
+truth; there's no robot status return path.
 
 ## Not in this folder (other teams)
 
-This server is one piece of a larger system. The following are **owned and run by
-other people** — you only need a broker address to talk to them:
+You only need a broker address to talk to these — owned and run elsewhere:
 
 | Part | Owner | What it does |
 |---|---|---|
@@ -24,15 +23,11 @@ other people** — you only need a broker address to talk to them:
 | **Real robots** | hardware team | Subscribe to `swarm/robots/{id}/commands` and execute moves. |
 | **Unity** | sim team | Acts as both camera (publishes poses) and robot simulator (consumes commands). |
 
-The server does not start, embed, or manage any of these. It just connects to the
-broker they share. Everything the server needs to interoperate is the wire
-contract in [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md) — that file is the
-agreement; do not change it unilaterally.
+Wire contract: [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md) — don't change it unilaterally.
 
 ## Setup
 
-Python 3.11+ (developed and tested on 3.11; see design overview §7 for the choice).
-A virtualenv is expected at the **repo root** (`../.venv`).
+Python 3.11+. Virtualenv expected at the **repo root** (`../.venv`).
 
 ```bash
 # from the repo root
@@ -41,8 +36,7 @@ source .venv/bin/activate
 pip install -r central_server/requirements.txt
 ```
 
-Run everything from **inside `central_server/`** — the modules use flat imports
-(`from assignment import ...`), so that has to be the working directory.
+Run from **inside `central_server/`** (modules use flat imports, e.g. `from assignment import ...`):
 
 ```bash
 cd central_server
@@ -50,7 +44,7 @@ cd central_server
 
 ## Connecting to MQTT
 
-Point the server at whichever broker the rest of the team is using.
+Point at whichever broker the team is using:
 
 ```bash
 # local broker on this machine
@@ -65,22 +59,19 @@ python server.py --host 192.168.1.50 --port 1883
 | `--host` | `localhost` | Broker hostname or IP |
 | `--port` | `1883` | Broker port |
 
-On connect the server subscribes to both pose topics so the GUI can display
-available sources, but only the selected `--pose-source` controls planning. For
-every planning cycle, the server publishes one command per active control robot
-to `swarm/robots/{robot_id}/commands`. It logs each frame and each published
-command to stdout. Stop with `Ctrl-C`.
-
-Malformed pose frames are logged and skipped — the server keeps running.
+The server subscribes to both pose topics (so the GUI can show available
+sources) but only `--pose-source` drives planning. One `move` command is
+published per active control robot each cycle; frames and commands are logged
+to stdout. Stop with `Ctrl-C`. Malformed pose frames are logged and skipped —
+the server keeps running.
 
 ## Run modes
 
 Use `--pose-source` to choose which pose stream controls the planner.
 
-### Physical robots only
+### Physical robots only (default, safest for hardware)
 
-Use the real ArUco camera on `swarm/camera/frames`. This is the default and is
-the safest mode for hardware.
+Real ArUco camera on `swarm/camera/frames`.
 
 ```bash
 python server.py --host 10.115.135.100 --port 1883 --pose-source camera
@@ -89,8 +80,7 @@ python server_gui.py --host 10.115.135.100 --port 1883 --pose-source camera
 
 ### Unity / simulated robots only
 
-Use Unity poses on `swarm/simulated/frames`. Camera frames are still subscribed
-for display, but only Unity drives planning.
+Unity poses on `swarm/simulated/frames` drive planning; camera frames are still subscribed for display.
 
 ```bash
 python server.py --host 10.115.135.100 --port 1883 --pose-source sim
@@ -99,23 +89,18 @@ python server_gui.py --host 10.115.135.100 --port 1883 --pose-source sim
 
 ### Physical + Unity together
 
-Use both camera and Unity poses as control robots. Keep robot IDs unique across
-both worlds. By default, IDs `1` and `2` are reserved for physical robots, so any
-Unity poses with those IDs are ignored before they can overwrite the real camera
-poses.
+Both camera and Unity poses act as control robots — keep IDs unique across both.
+By default IDs `1` and `2` are reserved for physical robots, so Unity poses
+with those IDs are ignored before they can overwrite real camera poses.
 
 ```bash
 python server.py --host 10.115.135.100 --port 1883 --pose-source both --physical-robot-ids 1,2
 python server_gui.py --host 10.115.135.100 --port 1883 --pose-source both --physical-robot-ids 1,2
 ```
 
-If you intentionally want a sim-only run with IDs `1` and `2`, use
-`--pose-source sim`. If you really want to disable the reserved-ID filter while
-using `both`, pass an empty value:
-
-```bash
-python server.py --host 10.115.135.100 --pose-source both --physical-robot-ids ""
-```
+- Sim-only run needing IDs `1`/`2`? Use `--pose-source sim` instead.
+- To disable the reserved-ID filter while using `both`, pass an empty value:
+  `--physical-robot-ids ""`
 
 ### Control and tuning flags
 
@@ -141,11 +126,11 @@ python server.py --host 10.115.135.100 --pose-source both --physical-robot-ids "
 | `--param VALUE` | `0.2` | Pattern size: line spacing, circle radius, or triangle side. |
 | `--no-cli` | off | Run `server.py` without the interactive operator console. |
 
-Each move command carries both a turn and a forward distance; the robot
-(firmware and Unity alike) turns in place first, then drives. Robots already
-within `SLOT_TOLERANCE` of their slot are excluded from collision arbitration,
-so a parked robot cannot indefinitely defer a moving one. For Unity-only
-testing you can usually reduce the delay:
+Each move command carries turn + distance; the robot (firmware and Unity
+alike) turns in place first, then drives. Robots already within
+`SLOT_TOLERANCE` of their slot are excluded from collision arbitration, so a
+parked robot can't indefinitely defer a moving one. For Unity-only testing,
+reduce the delay:
 
 ```bash
 python server.py --host 10.115.135.100 --pose-source sim --command-interval 1.0
@@ -159,12 +144,11 @@ python server.py --host 10.115.135.100 --pose-source sim --command-interval 1.0
 | Subscribe | `swarm/simulated/frames` | Unity simulated poses. Current Unity should publish `coordinate_frame="arena_metres"` and radians. |
 | Publish | `swarm/robots/{robot_id}/commands` | One `move` per robot: `turn` (rad), `distance` (m), monotonic `sequence`. |
 
-Full schemas and field semantics: [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md).
+Full schemas: [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md).
 
 ## Offline demo (no broker needed)
 
-`offline_demo.py` runs the same planning pipeline on hardcoded fake frames and
-prints the result — useful for exercising assignment/planning without any MQTT setup:
+Runs the planning pipeline on hardcoded fake frames and prints the result:
 
 ```bash
 python offline_demo.py
@@ -172,8 +156,7 @@ python offline_demo.py
 
 ## End-to-end local test
 
-If you want to run the whole loop on your own machine with a local broker
-(`mosquitto` must be installed):
+Whole loop on your machine with a local broker (`mosquitto` must be installed):
 
 ```bash
 mosquitto -v                                                    # terminal 1: broker
@@ -183,16 +166,16 @@ mosquitto_pub -h localhost -t swarm/camera/frames \
   -m '{"frame_id":1,"robots":[{"robot_id":1,"x":0.1,"y":0.2,"theta":0.0,"confidence":0.95}]}'   # terminal 4: inject a frame
 ```
 
-No timestamp is needed — robots never expire, so any frame is accepted as-is.
-(On Windows PowerShell, pipe the JSON to `mosquitto_pub -s` instead of `-m`,
-which strips the double quotes from native-exe arguments.)
+No timestamp needed — robots never expire, any frame is accepted as-is. On
+Windows PowerShell, pipe the JSON to `mosquitto_pub -s` instead of `-m` (which
+strips double quotes from native-exe arguments).
 
 There is no test suite, linter, or build step.
 
 ## Operator console
 
 Running `server.py` without `--no-cli` opens an interactive console (`swarm>`)
-that controls the whole loop from one terminal — including launching the camera.
+that controls the whole loop — including the camera — from one terminal.
 Type `help` for the full list. Highlights:
 
 | Command | Does |
@@ -206,17 +189,16 @@ Type `help` for the full list. Highlights:
 | `expect [id ...]` | Set which robot ids you expect, for the health check |
 | `health` | One-shot check: camera feed / calibration / expected robots / convergence |
 | `dashboard` (alias `watch`) | Live full-screen dashboard, refreshing ~2×/sec — press `q` to exit |
-| `halt`, `stop`, `start`, `quit` | Halt all robots / pause / resume publishing / shut down (also stops the camera) |
+| `stop`, `start`, `quit` | Halt all robots / pause / resume publishing / shut down (also stops the camera) |
 
-The dashboard and one-shot commands all render the same snapshot
-(`status_snapshot.build_status`). The camera runs as a separate subprocess the
-console manages (`camera_control.py`); its output is logged to `logs/camera.log`.
+Dashboard and one-shot commands render the same snapshot
+(`status_snapshot.build_status`). The camera runs as a subprocess the console
+manages (`camera_control.py`); output logs to `logs/camera.log`.
 
-Prefer a window? `python server_gui.py` runs the same server with a **top-down
-arena canvas** (robots as dots with heading arrows, target slots as numbered
-rings, dashed line to each robot's slot) plus the Line/Circle/Triangle controls —
-a graphical alternative to the terminal console. See
-[`docs/tests/04_operator_console.md`](docs/tests/04_operator_console.md) §C.
+Prefer a window? `python server_gui.py` runs the same server with a top-down
+arena canvas (robots as dots with heading arrows, target slots as numbered
+rings, dashed line to each robot's slot) plus Line/Circle/Triangle controls.
+See [`docs/tests/04_operator_console.md`](docs/tests/04_operator_console.md) §C.
 
 ## Pipeline
 
@@ -234,12 +216,11 @@ camera frame (dict)
   → path_planning.encode_move + publish    # world waypoint → body-relative (turn, distance), emit move
 ```
 
-Each step is a plain, swappable module. Core data types live in `state.py`:
-`Pose(x, y, theta, confidence?)` and `RobotState(robot_id, pose)`.
+Core data types in `state.py`: `Pose(x, y, theta, confidence?)` and `RobotState(robot_id, pose)`.
 
 ## Design docs
 
-Read these before architectural changes — they explain *why* each choice was made:
+Read before architectural changes — they explain *why* each choice was made:
 
 - [`docs/central_computer_design_overview.md`](docs/central_computer_design_overview.md) — **start here.** Component model and lifecycle (the authoritative current design)
 - [`docs/mqtt_protocol.md`](docs/mqtt_protocol.md) — the wire contract with the camera/robot/Unity teams (don't change unilaterally)

@@ -126,7 +126,7 @@ The window has, top to bottom:
 - **Header strip** — `● camera  N fps` (frames inbound), `publisher: …`,
   `● calibrated / ○ not calibrated`, `publishing/paused`, and a robot tally.
 - **formation** controls — `line / circle / triangle`, `param` (size), `centre x/y`,
-  **GO / move**, **pause publishing**, **HALT all**. The server starts paused; it
+  **GO / move**, **pause publishing**, **STOP ALL**. The server starts paused; it
   only sends move commands after you press **GO / move**. GO is blocked if no
   robots have been detected yet, or if a robot is outside the calibrated arena
   bounds; in that case recalibrate the arena before moving.
@@ -421,7 +421,7 @@ pieces from Stages 1–2 **using disjoint IDs** so nobody collides:
 - Every simulated robot gets `move` commands and drives to its slot; dots go green;
   the server stops commanding it within 5 cm (`SLOT_TOLERANCE`).
 - Changing the pattern in the GUI re-targets everyone.
-- **HALT all** stops every robot immediately (kill-switch).
+- **STOP ALL** stops every robot immediately (kill-switch).
 - With real markers and/or Unity added, all sources appear in one arena with **no
   ID collisions**.
 
@@ -433,7 +433,7 @@ pieces from Stages 1–2 **using disjoint IDs** so nobody collides:
 4. Re-pattern live (triangle, circle) — every robot re-targets.
 5. Add a robot mid-run (new marker / extra `--robots` entry) — within ~1 s it joins
    and the formation re-solves.
-6. **HALT all** — everything stops.
+6. **STOP ALL** — everything stops.
 
 > **Before real ESP32 hardware:** confirm the firmware's stop keyword matches the
 > server. The server emits `command:"halt"`; an earlier scan of

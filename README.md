@@ -11,8 +11,7 @@ camera / Unity / simulator
         -> Unity robots or ESP32 robots
 ```
 
-The central server plans relative robot moves. Each command is a turn in radians
-followed by a forward distance in metres.
+Each command = a turn (radians), then a forward distance (metres).
 
 ## Project Layout
 
@@ -36,7 +35,7 @@ followed by a forward distance in metres.
 
 ## 1. Python Setup
 
-From the repo root on Windows PowerShell:
+Windows (PowerShell), from repo root:
 
 ```powershell
 py -m venv .venv
@@ -44,7 +43,7 @@ py -m venv .venv
 pip install -r central_server\requirements.txt
 ```
 
-On macOS:
+macOS:
 
 ```bash
 python3 -m venv .venv
@@ -52,61 +51,53 @@ source .venv/bin/activate
 pip install -r central_server/requirements.txt
 ```
 
-If PowerShell blocks activation:
-
-```powershell
-Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
-```
-
-Activate the venv again in every new terminal.
+- Activate the venv in every new terminal.
+- If PowerShell blocks activation: `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned`
 
 ## 2. MQTT Broker
 
-Install Mosquitto from `https://mosquitto.org/download/`.
+Install from `https://mosquitto.org/download/`.
 
-Start the broker from the repo root on Windows:
+Windows:
 
 ```powershell
 & "C:\Program Files\mosquitto\mosquitto.exe" -c mosquitto.conf -v
 ```
 
-On macOS:
+macOS:
 
 ```bash
 brew install mosquitto
 mosquitto -c mosquitto.conf -v
 ```
 
-`mosquitto.conf` listens on `0.0.0.0:1883`, so phones, Unity, and ESP32 boards on
-the same LAN/hotspot can connect. Keep this on a trusted network only.
-
-If Windows Defender asks, allow Mosquitto on private networks.
+- `mosquitto.conf` listens on `0.0.0.0:1883` — phones, Unity, and ESP32 on the
+  same LAN/hotspot can connect. Trusted networks only.
+- Allow Mosquitto through Windows Defender if prompted.
 
 ## 3. Start the Central Server GUI
 
-In a second terminal on Windows:
+Windows:
 
 ```powershell
 cd central_server
 python server_gui.py --host localhost --port 1883
 ```
 
-On macOS:
+macOS:
 
 ```bash
 cd central_server
 python3 server_gui.py --host localhost --port 1883
 ```
 
-The GUI starts paused. Select a formation, adjust centre and spacing/size, then
-press `GO / move`. Robots do not move just because you preview a pattern.
-
-The GUI blocks `GO / move` if no robots are detected or if robot positions are
-outside the calibrated arena.
+- Starts paused — robots don't move until you press `GO / move`.
+- Pick a formation, adjust centre and spacing/size, then `GO / move`.
+- Blocked if no robots are detected, or a robot is outside the calibrated arena.
 
 ## 4. Smoke Test Without Hardware
 
-Use the simulated robot fleet to prove broker, server, assignments, and movement:
+Simulated robot fleet — proves broker, server, assignment, and movement:
 
 Windows:
 
@@ -122,17 +113,16 @@ cd central_server
 python3 robot_sim.py --robots "1:0.15,0.15 2:0.85,0.15 3:0.15,0.85"
 ```
 
-In the GUI, choose a formation and press `GO / move`.
+In the GUI, pick a formation and press `GO / move`.
 
 ## 5. Camera and ArUco Setup
 
-Print ArUco markers from dictionary `DICT_4X4_250`.
+- Print ArUco markers, dictionary `DICT_4X4_250`.
+- Corner/reference markers: IDs `100`–`103`. Robot markers: IDs `0`–`99`.
+- Place corner markers in the same order as the calibration command, measuring
+  to each marker's **centre**, not the table edge.
 
-- Corner/reference markers: IDs `100`, `101`, `102`, `103`
-- Robot markers: IDs `0` to `99`
-
-Place corner markers in the same order as the calibration command. For a
-`0.60 m x 0.60 m` arena:
+Example for a `0.60 m x 0.60 m` arena:
 
 | ID | Coordinate | Corner |
 |---|---|---|
@@ -141,9 +131,7 @@ Place corner markers in the same order as the calibration command. For a
 | `102` | `0.6,0.6` | +x,+y |
 | `103` | `0,0.6` | +y |
 
-Measure to the centre of each corner marker, not the outside table edge.
-
-Calibrate on Windows PowerShell:
+Calibrate (Windows):
 
 ```powershell
 cd central_server\camera
@@ -153,7 +141,7 @@ python arena_calibration.py `
   --corner-ids 100 101 102 103
 ```
 
-Calibrate on macOS:
+Calibrate (macOS):
 
 ```bash
 cd central_server/camera
@@ -163,11 +151,9 @@ python3 arena_calibration.py \
   --corner-ids 100 101 102 103
 ```
 
-For a USB camera, use `--source 0`.
+Use `--source 0` for a USB camera.
 
-Run the camera publisher for three expected robots:
-
-Windows:
+Run the camera publisher (Windows):
 
 ```powershell
 python camera_aruco.py --source http://172.20.10.1:4747/video --robot-ids 1 2 3 --fps 5 --log-interval 3
@@ -179,14 +165,14 @@ macOS:
 python3 camera_aruco.py --source http://172.20.10.1:4747/video --robot-ids 1 2 3 --fps 5 --log-interval 3
 ```
 
-If a marker is detected but not published, read the camera log:
+Camera log fields, if a marker is detected but not published:
 
 - `robots_seen=[...]`: robot marker IDs detected
 - `published=[...]`: robot IDs sent to the server
 - `missing_expected=[...]`: expected IDs not detected
 - `ignored_by_robot_ids=[...]`: detected IDs excluded by `--robot-ids`
-- `low_conf=...`: low confidence, but confidence no longer filters by default
-- `reproj_WARN=...`: calibration likely does not match the current setup
+- `low_conf=...`: low confidence (no longer filters by default)
+- `reproj_WARN=...`: calibration likely doesn't match the current setup
 
 Heading convention:
 
@@ -196,44 +182,28 @@ Heading convention:
 
 ## 6. Unity Setup
 
-Open `unity/TINAS` in Unity Hub with editor `6000.4.7f1`.
+- Open `unity/TINAS` in Unity Hub, editor `6000.4.7f1`.
+- Open `Assets/Scenes/SampleScene`; check MQTT scripts in the Inspector:
+  - Broker address `127.0.0.1` (if Unity runs on the broker PC), port `1883`
+  - Arena calibration width/height matching the real or test arena
+- Press Play after the broker and `server_gui.py` are running.
 
-Open `Assets/Scenes/SampleScene`, then check the MQTT scripts in the Inspector:
-
-- Broker address: `127.0.0.1` if Unity runs on the broker PC
-- Broker port: `1883`
-- Arena calibration: set width/height to match the real or test arena
-
-Press Play after the broker and `server_gui.py` are running.
-
-Unity publishes simulated robot frames to:
+Topics:
 
 ```text
-swarm/simulated/frames
+Unity publishes -> swarm/simulated/frames
+Unity subscribes -> swarm/robots/{id}/commands
 ```
 
-Unity robots subscribe to:
-
-```text
-swarm/robots/{id}/commands
-```
-
-Unity robot IDs are currently `0` to `9`. Avoid using the same IDs for real
-ArUco robots or `robot_sim.py` at the same time.
+Unity robot IDs are `0`–`9`. Don't reuse those IDs for real ArUco robots or
+`robot_sim.py` at the same time.
 
 ## 7. ESP32 Physical Robot Setup
 
-Open `esp_code/ESP_code.ino` in Arduino IDE.
+Open `esp_code/ESP_code.ino` in Arduino IDE. Install libraries `PubSubClient`,
+`ArduinoJson`, `ESP32Servo`, plus ESP32 board support.
 
-Install libraries:
-
-- `PubSubClient`
-- `ArduinoJson`
-- `ESP32Servo`
-
-Install ESP32 board support for your board.
-
-Before flashing each robot, edit these constants:
+Edit per robot before flashing:
 
 ```cpp
 const char* WIFI_SSID = "...";
@@ -242,7 +212,7 @@ const char* MQTT_HOST = "...";  // IP of the PC running Mosquitto
 const int ROBOT_ID = 1;         // unique per robot
 ```
 
-Also check servo pins and calibration:
+Servo pins and calibration:
 
 ```cpp
 const int LEFT_SERVO_PIN  = 20;
@@ -255,25 +225,13 @@ unsigned long TURN_90_MS = 3000;
 float SPEED_M_PER_S = 0.05f;  // measured drive speed at DEFAULT_SPEED; distance arrives in metres
 ```
 
-Each ESP32 subscribes to:
+Each ESP32 subscribes to `swarm/robots/{ROBOT_ID}/commands`.
 
-```text
-swarm/robots/{ROBOT_ID}/commands
-```
-
-Important: the server sends halt commands as:
-
-```json
-{"command":"halt"}
-```
-
-The current ESP32 sketch checks for `"stop"`. Before using real robots, update
-the sketch to accept `"halt"` as well as `"stop"` so the GUI `HALT all` button
-works on physical robots.
+> **Important:** the server sends halt as `{"command":"halt"}`, but the ESP32
+> sketch checks for `"stop"`. Update the sketch to accept both before using
+> real robots, so the GUI `STOP ALL` button works.
 
 ## 8. Run Everything Together
-
-Recommended startup order:
 
 1. Start Mosquitto broker.
 2. Start `server_gui.py`.
@@ -282,15 +240,10 @@ Recommended startup order:
 5. Confirm all expected robot IDs appear in the GUI.
 6. Choose formation, centre, and spacing/size.
 7. Press `GO / move`.
-8. Use `HALT all` as the kill switch.
+8. Use `STOP ALL` as the kill switch.
 
-For early tests, use only one source of robot poses at a time:
-
-- `robot_sim.py` only
-- Unity only
-- real camera + real ESP32 only
-
-When combining sources, all robot IDs must be unique.
+For early tests, use one pose source at a time (`robot_sim.py`, Unity, or real
+camera+ESP32). When combining sources, all robot IDs must be unique.
 
 ## 9. MQTT Protocol
 
@@ -318,7 +271,7 @@ Server/robot move command:
 }
 ```
 
-See `central_server/docs/mqtt_protocol.md` for the detailed contract.
+Full contract: `central_server/docs/mqtt_protocol.md`.
 
 ## Troubleshooting
 
@@ -335,8 +288,4 @@ See `central_server/docs/mqtt_protocol.md` for the detailed contract.
 
 ## More Detailed Walkthrough
 
-For a step-by-step Windows integration path, use:
-
-```text
-central_server/docs/tests/06_staged_integration_windows.md
-```
+Step-by-step Windows integration path: `central_server/docs/tests/06_staged_integration_windows.md`
