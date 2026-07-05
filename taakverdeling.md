@@ -13,7 +13,7 @@
 | ----------------------- | --------------------------------------------------------------------------- |-------------------|-----------------------------|
 | Plan van Aanpak         | Aanpak, planning, werkwijze en taakverdeling                                | …                 | Af                          |
 | Probleemstelling        | Welk probleem wordt opgelost en waarom is dit relevant?                     | …                 | Af                          |
-| Swarm goal              | Het gezamenlijke doel van de swarm                                          | ruben             | ☐ Moet nog / ☐ Bezig / ☐ Af |
+| Swarm goal              | Het gezamenlijke doel van de swarm                                          | ruben             | Af                          |
 | Swarm architectuur      | Uitleg van hoe de swarm is opgebouwd en samenwerkt                          | …                 | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | OCD                     | Operational Concept Document: hoe het systeem in de praktijk wordt gebruikt | …                 | Af                          |
 | SSS                     | System/Subsystem Specification: functies en eisen van het systeem           | Laurens           | ☐ Moet nog / ☐ Bezig / ☐ Af |
@@ -23,7 +23,7 @@
 | IDD                     | Interface Design Description: communicatie tussen onderdelen                | Jordy             | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | STP                     | Software Test Description: testplan en testmethode                          | Wen               | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | STR                     | Software Test Report: testresultaten en conclusie                           | Wen               | ☐ Moet nog / ☐ Bezig / ☐ Af |
-| Risico-analyse          | Risico’s, kans, impact en maatregelen                                       | Ruben             | ☐ Moet nog / ☐ Bezig / ☐ Af |
+| Risico-analyse          | Risico’s, kans, impact en maatregelen                                       | Ruben             | Bezig                         |
 | Conclusies              | Wat is het eindresultaat van het project?                                   | Jordy             | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | Aanbevelingen           | Wat kan beter en wat zijn mogelijke vervolgstappen?                         | Jordy             | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | Literatuurlijst         | Alle gebruikte bronnen netjes vermeld                                       | Iedereen          | ☐ Moet nog / ☐ Bezig / ☐ Af |
@@ -31,7 +31,7 @@
 | Source Code             | Alle code verzamelen en controleren                                         | Wen               | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | Blockdiagram            | Visueel overzicht van het systeem/de architectuur                           | Wen               | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | Internal Code Review    | Code nakijken op fouten, structuur en Engels                                | Laurens           | ☐ Moet nog / ☐ Bezig / ☐ Af |
-| Filmpje prototype       | Video of ander bewijs dat het prototype werkt                               | Ruben             | ☐ Moet nog / ☐ Bezig / ☐ Af |
+| Filmpje prototype       | Video of ander bewijs dat het prototype werkt                               | Ruben             | Af                            |
 | Gebruikershandleiding   | Uitleg over hoe het systeem gebruikt moet worden                            | Wen               | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | Bewijs van versiebeheer | Git-screenshots, commits of andere versiebeheerbewijzen                     | Jordy             | ☐ Moet nog / ☐ Bezig / ☐ Af |
 | Eindcontrole            | Opmaak, spelling, volgorde en volledigheid controleren                      | Wen               | ☐ Moet nog / ☐ Bezig / ☐ Af |
