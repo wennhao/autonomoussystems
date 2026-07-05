@@ -1,19 +1,15 @@
 # MQTT protocol
 
-This is the wire contract between the server and the camera/robot/Unity teams.
-Don't change it unilaterally — it's a shared agreement.
-
-Broker for local testing: `localhost:1883`. For integration, use the IP of the
-machine running the broker.
-
-## Summary
+Wire contract between the server and the camera/robot/Unity teams. Don't
+change it unilaterally. Broker: `localhost:1883` for local testing, or the
+broker machine's IP for integration.
 
 Robot commands are **relative moves** (`turn` + `distance`), not an absolute
-`goto {x, y}`. The robots don't know where they are, so the server uses the
-camera's heading to compute each move in the robot's own body frame. Both turn
-sign and units are load-bearing — see
-[`tests/05_integration_checklist.md`](tests/05_integration_checklist.md) before
-wiring a real camera, real robots, or Unity to this.
+`goto {x, y}` — robots don't know where they are, so the server uses the
+camera's heading to compute each move in the robot's own body frame. Turn sign
+and units are load-bearing — see
+[`05_integration_checklist.md`](05_integration_checklist.md) before wiring a
+real camera, real robots, or Unity to this.
 
 ## Topics
 

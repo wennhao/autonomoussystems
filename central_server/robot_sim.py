@@ -25,7 +25,7 @@ Teleport straight to each commanded waypoint instead of animating::
 
     python robot_sim.py --instant
 
-See ``docs/tests/06_staged_integration_windows.md`` (Stage 3).
+See ``docs/03_full_end_to_end.md``.
 """
 from __future__ import annotations
 
