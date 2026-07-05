@@ -20,7 +20,7 @@ Each command = a turn (radians), then a forward distance (metres).
 | `central_server/` | Python server, GUI, camera publisher, simulated robots |
 | `central_server/camera/` | ArUco detection and arena calibration |
 | `unity/TINAS/` | Unity robot simulation |
-| `esp_code/ESP_code.ino` | ESP32 physical robot firmware |
+| `robot/robot.ino` | ESP32 physical robot firmware |
 | `mosquitto.conf` | Local MQTT broker config for LAN/hotspot testing |
 | `central_server/docs/tests/06_staged_integration_windows.md` | Detailed staged Windows integration test |
 
@@ -200,7 +200,7 @@ Unity robot IDs are `0`–`9`. Don't reuse those IDs for real ArUco robots or
 
 ## 7. ESP32 Physical Robot Setup
 
-Open `esp_code/ESP_code.ino` in Arduino IDE. Install libraries `PubSubClient`,
+Open `robot/robot.ino` in Arduino IDE. Install libraries `PubSubClient`,
 `ArduinoJson`, `ESP32Servo`, plus ESP32 board support.
 
 Edit per robot before flashing:
